@@ -504,14 +504,6 @@ fn draw_bitmap_text(img: &mut RgbaImage, start_x: i32, start_y: i32, text: &str,
     }
 }
 
-fn subject_color_index(name: &str) -> i32 {
-    let mut hash: u32 = 5381;
-    for b in name.bytes() {
-        hash = hash.wrapping_mul(33).wrapping_add(b as u32);
-    }
-    (hash % 8) as i32
-}
-
 fn format_mm_ss(secs: u32) -> String {
     format!("{:02}:{:02}", secs / 60, secs % 60)
 }
@@ -729,6 +721,8 @@ struct AppState {
     pomodoro_remaining_secs: u32,
     pomodoro_running: bool,
     pomodoro_is_break: bool,
+    pinned_note_ids: Vec<String>,
+    open_tab_ids: Vec<String>,
 }
 
 fn resolve_data_dir() -> PathBuf {
@@ -804,6 +798,8 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
 
     let valid_ids: HashSet<String> = st.notes.iter().map(|n| n.id.clone()).collect();
     st.selected_note_ids.retain(|id| valid_ids.contains(id));
+    st.pinned_note_ids.retain(|id| valid_ids.contains(id));
+    st.open_tab_ids.retain(|id| valid_ids.contains(id));
 
     let sub_model: Vec<SharedString> = sub_names.iter().map(|s| s.as_str().into()).collect();
     ui.set_subject_options(ModelRc::new(VecModel::from(sub_model)));
@@ -813,6 +809,7 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
         .as_ref()
         .map(|n| n.id.as_str())
         .unwrap_or("");
+    let pinned_set: HashSet<&str> = st.pinned_note_ids.iter().map(|s| s.as_str()).collect();
 
     let mut by_subject: HashMap<String, Vec<NoteMeta>> = HashMap::new();
     for s in &sub_names {
@@ -825,7 +822,6 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
     let mut entries: Vec<SidebarEntry> = Vec::new();
     for s in &sub_names {
         let collapsed = st.collapsed_subjects.contains(s);
-        let col_idx = subject_color_index(s);
         entries.push(SidebarEntry {
             is_subject: true,
             subject: s.as_str().into(),
@@ -834,7 +830,7 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
             kind: "".into(),
             active: false,
             collapsed,
-            color_index: col_idx,
+            pinned: false,
         });
         if !collapsed {
             if let Some(list) = by_subject.get(s) {
@@ -847,7 +843,7 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
                         kind: n.kind.as_str().into(),
                         active: n.id == active_id,
                         collapsed: false,
-                        color_index: col_idx,
+                        pinned: pinned_set.contains(n.id.as_str()),
                     });
                 }
             }
@@ -856,33 +852,53 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
     ui.set_sidebar_entries(ModelRc::new(VecModel::from(entries)));
     ui.set_revisions_count(st.decks.len() as i32);
 
-    // Bento Dashboard data
-    ui.set_total_notes_count(st.notes.len() as i32);
-    ui.set_total_subjects_count(sub_names.len() as i32);
+    // Onglets ouverts (Safari / Xcode)
+    let note_map: HashMap<&str, &NoteMeta> = st.notes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let tab_items: Vec<OpenTabItem> = st
+        .open_tab_ids
+        .iter()
+        .filter_map(|id| {
+            note_map.get(id.as_str()).map(|n| OpenTabItem {
+                id: n.id.as_str().into(),
+                title: n.title.as_str().into(),
+                active: n.id == active_id,
+            })
+        })
+        .collect();
+    ui.set_open_tabs(ModelRc::new(VecModel::from(tab_items)));
+
+    // Favoris épinglés & 3 récents pour l'Accueil minimaliste
+    let pinned_cards: Vec<RecentNoteCard> = st
+        .pinned_note_ids
+        .iter()
+        .filter_map(|id| {
+            note_map.get(id.as_str()).map(|n| RecentNoteCard {
+                id: n.id.as_str().into(),
+                title: n.title.as_str().into(),
+                subject: n.subject.as_str().into(),
+                kind: n.kind.as_str().into(),
+                excerpt: n.excerpt.as_str().into(),
+                pinned: true,
+            })
+        })
+        .collect();
+    ui.set_pinned_notes(ModelRc::new(VecModel::from(pinned_cards)));
+    ui.set_current_note_pinned(!active_id.is_empty() && pinned_set.contains(active_id));
+
     let recent: Vec<RecentNoteCard> = st
         .notes
         .iter()
-        .take(5)
+        .take(3)
         .map(|n| RecentNoteCard {
             id: n.id.as_str().into(),
             title: n.title.as_str().into(),
             subject: n.subject.as_str().into(),
             kind: n.kind.as_str().into(),
             excerpt: n.excerpt.as_str().into(),
-            color_index: subject_color_index(&n.subject),
+            pinned: pinned_set.contains(n.id.as_str()),
         })
         .collect();
     ui.set_recent_notes(ModelRc::new(VecModel::from(recent)));
-
-    let sub_cards: Vec<SubjectCard> = sub_names
-        .iter()
-        .map(|s| SubjectCard {
-            name: s.as_str().into(),
-            count: by_subject.get(s).map(|v| v.len()).unwrap_or(0) as i32,
-            color_index: subject_color_index(s),
-        })
-        .collect();
-    ui.set_subject_cards(ModelRc::new(VecModel::from(sub_cards)));
 
     let deck_items: Vec<DeckSummaryItem> = st
         .decks
@@ -958,10 +974,15 @@ fn sync_symbols(ui: &AppWindow) {
 
 fn open_note_in_ui(ui: &AppWindow, st: &mut AppState, note_id: &str) {
     if let Ok(Some(note)) = st.storage.get_note(note_id) {
+        if !st.open_tab_ids.iter().any(|id| id == &note.id) {
+            st.open_tab_ids.push(note.id.clone());
+            if st.open_tab_ids.len() > 8 {
+                st.open_tab_ids.remove(0);
+            }
+        }
         ui.set_has_current_note(true);
         ui.set_active_screen(1);
         ui.set_current_subject(note.subject.as_str().into());
-        ui.set_current_subject_color_index(subject_color_index(&note.subject));
         ui.set_current_title(note.title.as_str().into());
         ui.set_note_title(note.title.as_str().into());
         ui.set_note_content(note.content.as_str().into());
@@ -975,6 +996,8 @@ fn open_note_in_ui(ui: &AppWindow, st: &mut AppState, note_id: &str) {
         }
         ui.set_save_status("Enregistré".into());
         st.settings.last_note_id = Some(note.id.clone());
+        st.settings.open_tab_ids = st.open_tab_ids.clone();
+        st.settings.pinned_note_ids = st.pinned_note_ids.clone();
         let _ = st.storage.save_settings(&st.settings);
         st.current_note = Some(note);
         st.dirty_note = false;
@@ -1018,13 +1041,27 @@ fn save_current_note(ui: &AppWindow, st: &mut AppState) {
     };
 
     if let Ok(Some(updated)) = st.storage.update_note(&curr.id, &payload) {
-        if curr.id != updated.id && st.selected_note_ids.remove(&curr.id) {
-            st.selected_note_ids.insert(updated.id.clone());
+        if curr.id != updated.id {
+            if st.selected_note_ids.remove(&curr.id) {
+                st.selected_note_ids.insert(updated.id.clone());
+            }
+            for id in &mut st.open_tab_ids {
+                if id == &curr.id {
+                    *id = updated.id.clone();
+                }
+            }
+            for id in &mut st.pinned_note_ids {
+                if id == &curr.id {
+                    *id = updated.id.clone();
+                }
+            }
         }
         ui.set_current_subject(updated.subject.as_str().into());
         ui.set_current_title(updated.title.as_str().into());
         ui.set_save_status("Enregistré".into());
         st.settings.last_note_id = Some(updated.id.clone());
+        st.settings.open_tab_ids = st.open_tab_ids.clone();
+        st.settings.pinned_note_ids = st.pinned_note_ids.clone();
         let _ = st.storage.save_settings(&st.settings);
         st.current_note = Some(updated);
         st.dirty_note = false;
@@ -1082,6 +1119,8 @@ fn persist_ui_settings(ui: &AppWindow, st: &mut AppState) {
     st.settings.draw_grid = st.draw_engine.grid;
     st.settings.show_outline = ui.get_show_outline_panel();
     st.settings.focus_mode = ui.get_focus_mode();
+    st.settings.pinned_note_ids = st.pinned_note_ids.clone();
+    st.settings.open_tab_ids = st.open_tab_ids.clone();
     let _ = st.storage.save_settings(&st.settings);
 }
 
@@ -1235,6 +1274,8 @@ fn main() -> Result<(), slint::PlatformError> {
         pomodoro_remaining_secs: 25 * 60,
         pomodoro_running: false,
         pomodoro_is_break: false,
+        pinned_note_ids: settings.pinned_note_ids.clone(),
+        open_tab_ids: settings.open_tab_ids.clone(),
     }));
 
     // Appliquer les réglages persistants
@@ -1333,6 +1374,59 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(u) = ui_w.upgrade() {
                 persist_ui_settings(&u, &mut st_c.borrow_mut());
             }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_toggle_pin_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            let Some(id) = st.current_note.as_ref().map(|n| n.id.clone()) else {
+                return;
+            };
+            let now_pinned = if let Some(pos) = st.pinned_note_ids.iter().position(|x| x == &id) {
+                st.pinned_note_ids.remove(pos);
+                false
+            } else {
+                st.pinned_note_ids.insert(0, id);
+                true
+            };
+            sync_sidebar_and_subjects(&u, &mut st);
+            persist_ui_settings(&u, &mut st);
+            show_toast(
+                &u,
+                &tt,
+                if now_pinned { "Cours épinglé en favori." } else { "Cours retiré des favoris." },
+            );
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_close_tab_requested(move |tab_id| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            let tid = tab_id.to_string();
+            let was_active = st.current_note.as_ref().map(|n| n.id.as_str()) == Some(tid.as_str());
+            if was_active && st.dirty_note {
+                save_current_note(&u, &mut st);
+            }
+            st.open_tab_ids.retain(|id| id != &tid);
+            if was_active {
+                if let Some(next_id) = st.open_tab_ids.last().cloned() {
+                    open_note_in_ui(&u, &mut st, &next_id);
+                } else {
+                    st.current_note = None;
+                    u.set_has_current_note(false);
+                    u.set_active_screen(0);
+                    sync_sidebar_and_subjects(&u, &mut st);
+                }
+            } else {
+                sync_sidebar_and_subjects(&u, &mut st);
+            }
+            persist_ui_settings(&u, &mut st);
         });
     }
     {
@@ -1929,7 +2023,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let tt = toast_timer.clone();
         ui.on_export_requested(move |fmt| {
             let Some(u) = ui_w.upgrade() else { return };
-            u.set_show_export_menu(false);
+            u.set_show_more_menu(false);
             let mut st = st_c.borrow_mut();
             if st.dirty_note {
                 save_current_note(&u, &mut st);

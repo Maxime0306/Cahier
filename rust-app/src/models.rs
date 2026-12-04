@@ -358,6 +358,8 @@ pub struct AppSettings {
     pub show_outline: bool,
     pub focus_mode: bool,
     pub pomodoro_sessions: u32,
+    pub pinned_note_ids: Vec<String>,
+    pub open_tab_ids: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -381,6 +383,8 @@ impl Default for AppSettings {
             show_outline: false,
             focus_mode: false,
             pomodoro_sessions: 0,
+            pinned_note_ids: Vec::new(),
+            open_tab_ids: Vec::new(),
         }
     }
 }

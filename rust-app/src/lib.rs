@@ -371,6 +371,8 @@ Voici tes révisions basées sur le cours !
             show_outline: true,
             focus_mode: true,
             pomodoro_sessions: 3,
+            pinned_note_ids: vec!["Maths/algebre".to_string()],
+            open_tab_ids: vec!["Maths/algebre".to_string(), "Algo/tri".to_string()],
         };
         s1.save_settings(&updated).unwrap();
         assert!(tmp.path().join("settings.json").exists());

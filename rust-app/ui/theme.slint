@@ -1,125 +1,94 @@
-// === DESIGN SYSTEM : STUDIO ÉDITORIAL MODERNE (PAPIER CHAUD / ARDOISE NOCTURNE) ===
+// === DESIGN SYSTEM APPLE HIG (macOS / iOS MODERNE) ===
+// Règles strictes :
+// - Fond #FFFFFF, Surface #F5F5F7, Bordures 1px #E5E5EA, Hover #F2F2F7
+// - Texte #1D1D1F, Secondaire AA #6E6E73, Muted #86868B
+// - Max 2 couleurs d'accent : #007AFF (principal) et #FF3B30 (destructif uniquement)
+// - Coins : 10px boutons/champs, 14px cards/modales
+// - Zéro ombre, uniquement bordures fines 1px
+// - Hover / Pressed : ±10% luminosité, jamais de changement de teinte
 
-export struct StudioPalette {
-    canvas_bg: color,
-    sidebar_bg: color,
+export struct ApplePalette {
+    bg: color,
     surface: color,
-    surface_subtle: color,
     hover: color,
-    active: color,
+    pressed: color,
     border: color,
-    border_strong: color,
     text: color,
+    text_secondary: color,
     text_muted: color,
-    text_faint: color,
-    primary: color,
-    primary_text: color,
     accent: color,
+    accent_hover: color,
+    accent_pressed: color,
     accent_soft: color,
-    success: color,
-    success_soft: color,
     danger: color,
+    danger_hover: color,
     danger_soft: color,
-    code_bg: color,
-    orange: color,
-    shadow: color,
+    primary_text: color,
 }
 
 export global ThemeHelper {
-    pure public function palette(dark: bool) -> StudioPalette {
+    pure public function palette(dark: bool) -> ApplePalette {
         dark ? {
-            canvas_bg: #0f1117,
-            sidebar_bg: #13161f,
-            surface: #181c26,
-            surface_subtle: #1e2330,
-            hover: #252b3b,
-            active: #2c3347,
-            border: #282e3e,
-            border_strong: #373f54,
-            text: #eceff4,
-            text_muted: #98a0b3,
-            text_faint: #676f82,
-            primary: #eceff4,
-            primary_text: #111318,
-            accent: #6c8cff,
-            accent_soft: #6c8cff24,
-            success: #34d399,
-            success_soft: #34d39922,
-            danger: #f87171,
-            danger_soft: #f8717122,
-            code_bg: #12151d,
-            orange: #fbbf24,
-            shadow: #00000055,
-        } : {
-            canvas_bg: #f3f2ee,
-            sidebar_bg: #f3f2ee,
-            surface: #ffffff,
-            surface_subtle: #f8f7f4,
-            hover: #eae8e2,
-            active: #e2dfd7,
-            border: #e6e4dd,
-            border_strong: #d4d1c7,
-            text: #1f1e1b,
-            text_muted: #6b6860,
-            text_faint: #9a968c,
-            primary: #1f1e1b,
+            bg: #000000,
+            surface: #1c1c1e,
+            hover: #2c2c2e,
+            pressed: #3a3a3c,
+            border: #38383a,
+            text: #f5f5f7,
+            text_secondary: #98989d,
+            text_muted: #8e8e93,
+            accent: #0a84ff,
+            accent_hover: #2492ff,
+            accent_pressed: #0070e0,
+            accent_soft: #0a84ff22,
+            danger: #ff453a,
+            danger_hover: #ff6259,
+            danger_soft: #ff453a20,
             primary_text: #ffffff,
-            accent: #3b66f5,
-            accent_soft: #3b66f518,
-            success: #0d9488,
-            success_soft: #0d94881a,
-            danger: #e11d48,
-            danger_soft: #e11d4818,
-            code_bg: #f5f4f0,
-            orange: #d97706,
-            shadow: #1f1e1b14,
+        } : {
+            bg: #ffffff,
+            surface: #f5f5f7,
+            hover: #f2f2f7,
+            pressed: #e5e5ea,
+            border: #e5e5ea,
+            text: #1d1d1f,
+            text_secondary: #6e6e73,
+            text_muted: #86868b,
+            accent: #007aff,
+            accent_hover: #006ae0,
+            accent_pressed: #0059bf,
+            accent_soft: #007aff16,
+            danger: #ff3b30,
+            danger_hover: #e62e24,
+            danger_soft: #ff3b3014,
+            primary_text: #ffffff,
         }
-    }
-
-    pure public function subject_color(idx: int, dark: bool) -> color {
-        idx == 0 ? (dark ? #6c8cff : #3b66f5) :
-        idx == 1 ? (dark ? #34d399 : #0d9488) :
-        idx == 2 ? (dark ? #fbbf24 : #d97706) :
-        idx == 3 ? (dark ? #fb7185 : #e11d48) :
-        idx == 4 ? (dark ? #a78bfa : #7c3aed) :
-        idx == 5 ? (dark ? #38bdf8 : #0284c7) :
-        idx == 6 ? (dark ? #f472b6 : #db2777) :
-                   (dark ? #94a3b8 : #475569)
-    }
-
-    pure public function subject_soft(idx: int, dark: bool) -> color {
-        idx == 0 ? (dark ? #6c8cff22 : #3b66f516) :
-        idx == 1 ? (dark ? #34d39922 : #0d948816) :
-        idx == 2 ? (dark ? #fbbf2422 : #d9770616) :
-        idx == 3 ? (dark ? #fb718522 : #e11d4816) :
-        idx == 4 ? (dark ? #a78bfa22 : #7c3aed16) :
-        idx == 5 ? (dark ? #38bdf822 : #0284c716) :
-        idx == 6 ? (dark ? #f472b622 : #db277716) :
-                   (dark ? #94a3b822 : #47556916)
     }
 }
 
-export component StudioBtn inherits Rectangle {
+export component AppleBtn inherits Rectangle {
     in property <string> label;
-    in property <StudioPalette> theme;
-    in property <string> variant: "outline"; // "primary" | "accent" | "outline" | "subtle" | "danger"
+    in property <ApplePalette> theme;
+    in property <string> variant: "secondary"; // "primary" | "secondary" | "ghost" | "danger"
     in property <bool> compact: false;
     in property <bool> active: false;
     callback clicked();
 
-    height: root.compact ? 28px : 34px;
-    border-radius: 8px;
-    border-width: (root.variant == "outline" || root.variant == "danger") ? 1px : 0px;
-    border-color: root.variant == "danger" ? root.theme.danger : root.theme.border_strong;
+    height: root.compact ? 30px : 36px;
+    border-radius: 10px;
+    border-width: (root.variant == "secondary" || root.variant == "danger") ? 1px : 0px;
+    border-color: root.variant == "danger" ? root.theme.danger : root.theme.border;
     background: root.variant == "primary"
-        ? (ta.has-hover ? root.theme.accent : root.theme.primary)
-        : root.variant == "accent"
-            ? (ta.has-hover ? root.theme.primary : root.theme.accent)
-            : root.variant == "danger"
-                ? (ta.has-hover ? root.theme.danger_soft : transparent)
-                : (root.active
-                    ? root.theme.accent_soft
-                    : (ta.has-hover ? root.theme.hover : (root.variant == "outline" ? root.theme.surface : transparent)));
+        ? (ta.pressed ? root.theme.accent_pressed : (ta.has-hover ? root.theme.accent_hover : root.theme.accent))
+        : root.variant == "danger"
+            ? (ta.pressed ? root.theme.danger_soft : (ta.has-hover ? root.theme.danger_soft : transparent))
+            : (root.active
+                ? root.theme.accent_soft
+                : (ta.pressed
+                    ? root.theme.pressed
+                    : (ta.has-hover
+                        ? root.theme.hover
+                        : (root.variant == "secondary" ? root.theme.surface : transparent))));
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -127,15 +96,15 @@ export component StudioBtn inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: root.compact ? 10px : 14px;
-        padding-right: root.compact ? 10px : 14px;
+        padding-left: root.compact ? 12px : 16px;
+        padding-right: root.compact ? 12px : 16px;
         alignment: center;
         Text {
             text: root.label;
-            font-size: root.compact ? 12px : 13px;
-            font-weight: (root.variant == "primary" || root.variant == "accent" || root.active) ? 600 : 500;
-            color: (root.variant == "primary" || root.variant == "accent")
-                ? (root.variant == "accent" ? #ffffff : root.theme.primary_text)
+            font-size: root.compact ? 12.5px : 13.5px;
+            font-weight: (root.variant == "primary" || root.active) ? 600 : 500;
+            color: root.variant == "primary"
+                ? root.theme.primary_text
                 : (root.variant == "danger"
                     ? root.theme.danger
                     : (root.active ? root.theme.accent : root.theme.text));
@@ -145,20 +114,22 @@ export component StudioBtn inherits Rectangle {
     }
 }
 
-export component IconBtn inherits Rectangle {
+export component AppleIconBtn inherits Rectangle {
     in property <string> icon;
-    in property <StudioPalette> theme;
+    in property <ApplePalette> theme;
     in property <bool> danger: false;
     in property <bool> active: false;
-    in property <length> size: 28px;
+    in property <length> size: 30px;
     callback clicked();
 
     width: root.size;
     height: root.size;
-    border-radius: 7px;
+    border-radius: 10px;
     background: root.active
         ? root.theme.accent_soft
-        : (ta.has-hover ? (root.danger ? root.theme.danger_soft : root.theme.hover) : transparent);
+        : (ta.pressed
+            ? root.theme.pressed
+            : (ta.has-hover ? (root.danger ? root.theme.danger_soft : root.theme.hover) : transparent));
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -167,27 +138,29 @@ export component IconBtn inherits Rectangle {
 
     Text {
         text: root.icon;
-        font-size: 13.5px;
+        font-size: 14px;
         font-weight: 600;
         color: root.active
             ? root.theme.accent
-            : (root.danger && ta.has-hover ? root.theme.danger : root.theme.text_muted);
+            : (root.danger && ta.has-hover ? root.theme.danger : root.theme.text_secondary);
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 }
 
-export component SegmentedTab inherits Rectangle {
+export component AppleSegment inherits Rectangle {
     in property <string> label;
     in property <bool> active;
-    in property <StudioPalette> theme;
+    in property <ApplePalette> theme;
     callback clicked();
 
     height: 26px;
-    border-radius: 6px;
-    background: root.active ? root.theme.surface : (ta.has-hover ? root.theme.hover : transparent);
-    drop-shadow-blur: root.active ? 4px : 0px;
-    drop-shadow-color: root.active ? root.theme.shadow : transparent;
+    border-radius: 8px;
+    border-width: root.active ? 1px : 0px;
+    border-color: root.theme.border;
+    background: root.active
+        ? root.theme.bg
+        : (ta.pressed ? root.theme.pressed : (ta.has-hover ? root.theme.hover : transparent));
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -195,14 +168,14 @@ export component SegmentedTab inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
         alignment: center;
         Text {
             text: root.label;
             font-size: 12px;
             font-weight: root.active ? 600 : 500;
-            color: root.active ? root.theme.text : root.theme.text_muted;
+            color: root.active ? root.theme.text : root.theme.text_secondary;
             vertical-alignment: center;
         }
     }

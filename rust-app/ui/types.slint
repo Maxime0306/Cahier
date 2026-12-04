@@ -8,7 +8,13 @@ export struct SidebarEntry {
     kind: string,
     active: bool,
     collapsed: bool,
-    color_index: int,
+    pinned: bool,
+}
+
+export struct OpenTabItem {
+    id: string,
+    title: string,
+    active: bool,
 }
 
 export struct PreviewBlock {
@@ -39,13 +45,7 @@ export struct RecentNoteCard {
     subject: string,
     kind: string,
     excerpt: string,
-    color_index: int,
-}
-
-export struct SubjectCard {
-    name: string,
-    count: int,
-    color_index: int,
+    pinned: bool,
 }
 
 export struct PickerNoteItem {
