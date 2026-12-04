@@ -1,0 +1,449 @@
+import { ScrollView } from "std-widgets.slint";
+import { StudioPalette, ThemeHelper, StudioBtn } from "theme.slint";
+import { RecentNoteCard, SubjectCard, DeckSummaryItem } from "types.slint";
+
+export component BentoDashboard inherits Rectangle {
+    in property <StudioPalette> theme;
+    in property <bool> dark_mode;
+    in property <int> total_notes;
+    in property <int> total_subjects;
+    in property <int> total_decks;
+    in property <int> pomodoro_sessions;
+    in property <string> pomodoro_display;
+    in property <bool> pomodoro_running;
+    in property <[RecentNoteCard]> recent_notes;
+    in property <[SubjectCard]> subject_cards;
+    in property <[DeckSummaryItem]> decks;
+
+    callback open_note(string);
+    callback new_note();
+    callback open_prompt(int);
+    callback open_drawing();
+    callback open_command_palette();
+    callback open_revisions();
+    callback start_deck(string);
+    callback pomodoro_toggle();
+
+    background: root.theme.surface;
+
+    sv := ScrollView {
+        width: 100%;
+        height: 100%;
+
+        VerticalLayout {
+            width: sv.visible-width;
+            padding: 32px;
+            spacing: 22px;
+            alignment: start;
+
+            // Hero Header
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 16px;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "Bon retour dans Cahier";
+                        font-size: 26px;
+                        font-weight: 700;
+                        color: root.theme.text;
+                    }
+                    Text {
+                        text: @tr("{} cours · {} matières · {} deck(s) de révision · {} session(s) Focus",
+                            root.total_notes, root.total_subjects, root.total_decks, root.pomodoro_sessions);
+                        font-size: 13px;
+                        color: root.theme.text_muted;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    // Bouton Palette Ctrl+K
+                    Rectangle {
+                        height: 36px;
+                        border-radius: 9px;
+                        background: cmd-ta.has-hover ? root.theme.hover : root.theme.surface_subtle;
+                        border-width: 1px;
+                        border-color: root.theme.border_strong;
+
+                        cmd-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open_command_palette(); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 12px;
+                            Text { text: "Rechercher ou exécuter..."; font-size: 12.5px; color: root.theme.text_muted; vertical-alignment: center; }
+                            Rectangle {
+                                height: 20px;
+                                border-radius: 5px;
+                                background: root.theme.surface;
+                                border-width: 1px;
+                                border-color: root.theme.border;
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    Text { text: "Ctrl+K"; font-size: 11px; font-weight: 600; color: root.theme.text_muted; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+
+                    StudioBtn {
+                        label: "+ Nouveau cours";
+                        variant: "accent";
+                        theme: root.theme;
+                        clicked => { root.new_note(); }
+                    }
+                }
+            }
+
+            // LIGNE BENTO 1 : Cours récents + Actions rapides
+            HorizontalLayout {
+                spacing: 16px;
+
+                // Carte Cours récents (2/3)
+                Rectangle {
+                    horizontal-stretch: 2;
+                    border-radius: 12px;
+                    background: root.theme.surface_subtle;
+                    border-width: 1px;
+                    border-color: root.theme.border;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Reprendre vos cours";
+                                font-size: 15px;
+                                font-weight: 700;
+                                color: root.theme.text;
+                            }
+                            Text {
+                                text: "Récents";
+                                font-size: 12px;
+                                color: root.theme.text_faint;
+                            }
+                        }
+
+                        if root.recent_notes.length == 0 : Text {
+                            text: "Aucun cours pour l'instant. Créez votre première page ou importez un PDF via Gemini.";
+                            font-size: 13px;
+                            color: root.theme.text_muted;
+                            wrap: word-wrap;
+                        }
+
+                        VerticalLayout {
+                            spacing: 8px;
+                            for note in root.recent_notes : Rectangle {
+                                border-radius: 9px;
+                                background: rn-ta.has-hover ? root.theme.hover : root.theme.surface;
+                                border-width: 1px;
+                                border-color: root.theme.border;
+
+                                rn-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open_note(note.id); }
+                                }
+
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    spacing: 12px;
+
+                                    Rectangle {
+                                        width: 4px;
+                                        border-radius: 2px;
+                                        background: ThemeHelper.subject_color(note.color_index, root.dark_mode);
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: note.title;
+                                                font-size: 13.5px;
+                                                font-weight: 600;
+                                                color: root.theme.text;
+                                                overflow: elide;
+                                            }
+                                            Rectangle {
+                                                height: 20px;
+                                                border-radius: 10px;
+                                                background: ThemeHelper.subject_soft(note.color_index, root.dark_mode);
+                                                HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+                                                    Text {
+                                                        text: note.subject;
+                                                        font-size: 11px;
+                                                        font-weight: 600;
+                                                        color: ThemeHelper.subject_color(note.color_index, root.dark_mode);
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if note.excerpt != "" : Text {
+                                            text: note.excerpt;
+                                            font-size: 12px;
+                                            color: root.theme.text_muted;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Carte Actions rapides + Pomodoro (1/3)
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 14px;
+
+                    Rectangle {
+                        border-radius: 12px;
+                        background: root.theme.surface_subtle;
+                        border-width: 1px;
+                        border-color: root.theme.border;
+
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "Actions rapides";
+                                font-size: 15px;
+                                font-weight: 700;
+                                color: root.theme.text;
+                            }
+
+                            StudioBtn {
+                                label: "✦  Prompt Gemini multi-cours";
+                                variant: "outline";
+                                theme: root.theme;
+                                clicked => { root.open_prompt(0); }
+                            }
+                            StudioBtn {
+                                label: "⇄  Convertir PDF / DOCX en Markdown";
+                                variant: "outline";
+                                theme: root.theme;
+                                clicked => { root.open_prompt(1); }
+                            }
+                            StudioBtn {
+                                label: "✎  Dessiner un nouveau schéma";
+                                variant: "outline";
+                                theme: root.theme;
+                                clicked => { root.open_drawing(); }
+                            }
+                        }
+                    }
+
+                    // Carte Focus Pomodoro
+                    Rectangle {
+                        border-radius: 12px;
+                        background: root.theme.accent_soft;
+                        border-width: 1px;
+                        border-color: root.theme.accent;
+
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "Session Focus";
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    color: root.theme.text;
+                                }
+                                Text {
+                                    text: root.pomodoro_display;
+                                    font-size: 18px;
+                                    font-weight: 700;
+                                    color: root.theme.accent;
+                                }
+                            }
+
+                            Text {
+                                text: "Cycle Pomodoro 25 min d'étude / 5 min de pause.";
+                                font-size: 12px;
+                                color: root.theme.text_muted;
+                                wrap: word-wrap;
+                            }
+
+                            StudioBtn {
+                                label: root.pomodoro_running ? "Mettre en pause" : "Démarrer le minuteur";
+                                variant: "accent";
+                                compact: true;
+                                theme: root.theme;
+                                clicked => { root.pomodoro_toggle(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // LIGNE BENTO 2 : Matières colorées + Decks de révision
+            HorizontalLayout {
+                spacing: 16px;
+
+                // Matières
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 12px;
+                    background: root.theme.surface_subtle;
+                    border-width: 1px;
+                    border-color: root.theme.border;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "Vos matières";
+                            font-size: 15px;
+                            font-weight: 700;
+                            color: root.theme.text;
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            for sub in root.subject_cards : Rectangle {
+                                height: 36px;
+                                border-radius: 8px;
+                                background: root.theme.surface;
+                                border-width: 1px;
+                                border-color: root.theme.border;
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: start;
+                                        Rectangle {
+                                            width: 10px;
+                                            height: 10px;
+                                            border-radius: 5px;
+                                            background: ThemeHelper.subject_color(sub.color_index, root.dark_mode);
+                                        }
+                                        Text {
+                                            text: sub.name;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: root.theme.text;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: @tr("{} cours", sub.count);
+                                        font-size: 12px;
+                                        color: root.theme.text_muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Decks Flashcards & QCM
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 12px;
+                    background: root.theme.surface_subtle;
+                    border-width: 1px;
+                    border-color: root.theme.border;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Révisions (Flashcards & QCM)";
+                                font-size: 15px;
+                                font-weight: 700;
+                                color: root.theme.text;
+                            }
+                            StudioBtn {
+                                label: "Tout voir";
+                                compact: true;
+                                variant: "subtle";
+                                theme: root.theme;
+                                clicked => { root.open_revisions(); }
+                            }
+                        }
+
+                        if root.decks.length == 0 : Text {
+                            text: "Aucun deck importé. Demandez des Flashcards ou un QCM à Gemini puis importez la réponse.";
+                            font-size: 12.5px;
+                            color: root.theme.text_muted;
+                            wrap: word-wrap;
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            for deck in root.decks : Rectangle {
+                                height: 42px;
+                                border-radius: 8px;
+                                background: dk-ta.has-hover ? root.theme.hover : root.theme.surface;
+                                border-width: 1px;
+                                border-color: root.theme.border;
+
+                                dk-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.start_deck(deck.id); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Text {
+                                            text: deck.title;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: root.theme.text;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: @tr("{} · {} élément(s)", deck.deck_type, deck.count);
+                                            font-size: 11px;
+                                            color: root.theme.text_muted;
+                                        }
+                                    }
+                                    Text {
+                                        text: "Réviser →";
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: root.theme.accent;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

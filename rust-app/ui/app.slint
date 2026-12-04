@@ -1,265 +1,74 @@
 import { Button, VerticalBox, HorizontalBox, ScrollView, LineEdit, TextEdit, CheckBox, ComboBox, Slider } from "std-widgets.slint";
+import { StudioPalette, ThemeHelper, StudioBtn, IconBtn, SegmentedTab } from "theme.slint";
+import {
+    SidebarEntry, PreviewBlock, OutlineItem, CommandItem,
+    RecentNoteCard, SubjectCard, PickerNoteItem, GrammarSuggestionItem,
+    SymbolItem, DeckSummaryItem, SearchHitItem
+} from "types.slint";
+import { BentoDashboard } from "dashboard.slint";
+import { CommandPaletteOverlay } from "overlays.slint";
 
-// === STRUCTS EXPORTÉES POUR LE BACKEND RUST ===
-
-export struct NoteItem {
-    id: string,
-    title: string,
-    subject: string,
-    kind: string,
-    active: bool,
+export {
+    SidebarEntry, PreviewBlock, OutlineItem, CommandItem,
+    RecentNoteCard, SubjectCard, PickerNoteItem, GrammarSuggestionItem,
+    SymbolItem, DeckSummaryItem, SearchHitItem
 }
 
-export struct SubjectGroup {
-    name: string,
-    count: int,
-}
+// Alias internes vers le nouveau Design System Studio
+component NotionBtn inherits StudioBtn {}
+component NotionIconBtn inherits IconBtn {}
+component TabPill inherits SegmentedTab {}
 
-export struct SidebarEntry {
-    is_subject: bool,
-    subject: string,
-    note_id: string,
-    title: string,
-    kind: string,
-    active: bool,
-    collapsed: bool,
-}
-
-export struct PickerNoteItem {
-    id: string,
-    title: string,
-    subject: string,
-    selected: bool,
-}
-
-export struct GrammarSuggestionItem {
-    index: int,
-    original: string,
-    message: string,
-    primary_replacement: string,
-}
-
-export struct SymbolItem {
-    sym: string,
-    latex: string,
-    name: string,
-}
-
-export struct DeckSummaryItem {
-    id: string,
-    title: string,
-    subject: string,
-    deck_type: string,
-    count: int,
-}
-
-export struct SearchHitItem {
-    id: string,
-    title: string,
-    subject: string,
-    snippet: string,
-}
-
-export struct PreviewBlock {
-    kind: string,
-    text: string,
-    lang: string,
-    image: image,
-    image_filename: string,
-    image_alt: string,
-}
-
-// === PALETTE INTERNE STYLE NOTION ===
-
-struct ThemePalette {
-    bg: color,
-    sidebar_bg: color,
-    surface: color,
-    surface_subtle: color,
-    hover: color,
-    active: color,
-    border: color,
-    border_strong: color,
-    text: color,
-    text_muted: color,
-    text_faint: color,
-    primary: color,
-    primary_text: color,
-    accent: color,
-    accent_soft: color,
-    success: color,
-    success_soft: color,
-    danger: color,
-    danger_soft: color,
-    code_bg: color,
-    orange: color,
-}
-
-// === COMPOSANTS RÉUTILISABLES ===
-
-component NotionBtn inherits Rectangle {
-    in property <string> label;
-    in property <ThemePalette> theme;
-    in property <string> variant: "outline"; // "primary" | "outline" | "subtle" | "danger"
-    in property <bool> compact: false;
-    in property <bool> active: false;
-    callback clicked();
-
-    height: root.compact ? 26px : 32px;
-    border-radius: 6px;
-    border-width: root.variant == "outline" || root.variant == "danger" ? 1px : 0px;
-    border-color: root.variant == "danger" ? root.theme.danger : root.theme.border_strong;
-    background: root.variant == "primary"
-        ? (ta.has-hover ? root.theme.text : root.theme.primary)
-        : root.variant == "danger"
-            ? (ta.has-hover ? root.theme.danger_soft : transparent)
-            : (root.active
-                ? root.theme.accent_soft
-                : (ta.has-hover ? root.theme.hover : (root.variant == "outline" ? root.theme.surface : transparent)));
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    HorizontalLayout {
-        padding-left: root.compact ? 9px : 12px;
-        padding-right: root.compact ? 9px : 12px;
-        alignment: center;
-        Text {
-            text: root.label;
-            font-size: root.compact ? 12px : 13px;
-            font-weight: root.variant == "primary" || root.active ? 600 : 500;
-            color: root.variant == "primary"
-                ? root.theme.primary_text
-                : (root.variant == "danger"
-                    ? root.theme.danger
-                    : (root.active ? root.theme.accent : root.theme.text));
-            vertical-alignment: center;
-            horizontal-alignment: center;
-        }
-    }
-}
-
-component NotionIconBtn inherits Rectangle {
-    in property <string> icon;
-    in property <ThemePalette> theme;
-    in property <bool> danger: false;
-    in property <length> size: 26px;
-    callback clicked();
-
-    width: root.size;
-    height: root.size;
-    border-radius: 5px;
-    background: ta.has-hover
-        ? (root.danger ? root.theme.danger_soft : root.theme.hover)
-        : transparent;
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    Text {
-        text: root.icon;
-        font-size: 13px;
-        font-weight: 600;
-        color: root.danger && ta.has-hover ? root.theme.danger : root.theme.text_muted;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
-
-component TabPill inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    in property <ThemePalette> theme;
-    callback clicked();
-
-    height: 28px;
-    border-radius: 6px;
-    background: root.active ? root.theme.active : (ta.has-hover ? root.theme.hover : transparent);
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        alignment: center;
-        Text {
-            text: root.label;
-            font-size: 12.5px;
-            font-weight: root.active ? 600 : 500;
-            color: root.active ? root.theme.text : root.theme.text_muted;
-            vertical-alignment: center;
-        }
-    }
-}
-
-// === FENÊTRE PRINCIPALE ===
+// === FENÊTRE PRINCIPALE : CAHIER STUDIO ===
 
 export component AppWindow inherits Window {
-    title: "Cahier — Notes de cours";
-    preferred-width: 1280px;
-    preferred-height: 820px;
+    title: "Cahier Studio — Notes de cours";
+    preferred-width: 1360px;
+    preferred-height: 860px;
     min-width: 960px;
     min-height: 640px;
 
     // --- Thème & mise en page ---
     in-out property <bool> dark_mode: false;
     in-out property <bool> sidebar_collapsed: false;
+    in-out property <bool> focus_mode: false;
+    in-out property <bool> show_outline_panel: false;
+    in-out property <int> active_screen: 0; // 0: Accueil Bento, 1: Studio de Cours
     callback toggle_theme_requested();
+    callback toggle_focus_mode_requested();
+    callback toggle_outline_requested();
+    callback open_home_requested();
 
-    private property <ThemePalette> t: root.dark_mode ? {
-        bg: #191919,
-        sidebar_bg: #202020,
-        surface: #202020,
-        surface_subtle: #252525,
-        hover: #2c2c2c,
-        active: #323232,
-        border: #2f2f2f,
-        border_strong: #3d3d3d,
-        text: #e6e6e6,
-        text_muted: #999999,
-        text_faint: #6b6b6b,
-        primary: #e8e8e8,
-        primary_text: #191919,
-        accent: #529cca,
-        accent_soft: #529cca29,
-        success: #4dab9a,
-        success_soft: #4dab9a26,
-        danger: #ff7369,
-        danger_soft: #ff736926,
-        code_bg: #252525,
-        orange: #ffa344,
-    } : {
-        bg: #ffffff,
-        sidebar_bg: #f7f7f5,
-        surface: #ffffff,
-        surface_subtle: #f7f7f5,
-        hover: #efefed,
-        active: #e8e8e5,
-        border: #e9e9e7,
-        border_strong: #d8d8d4,
-        text: #37352f,
-        text_muted: #787774,
-        text_faint: #9b9a97,
-        primary: #2f2f2f,
-        primary_text: #ffffff,
-        accent: #2383e2,
-        accent_soft: #2383e21a,
-        success: #0f7b6c,
-        success_soft: #0f7b6c1f,
-        danger: #eb5757,
-        danger_soft: #eb57571f,
-        code_bg: #f7f6f3,
-        orange: #d9730d,
-    };
+    private property <StudioPalette> t: ThemeHelper.palette(root.dark_mode);
+    background: root.t.canvas_bg;
 
-    background: root.t.bg;
+    // --- Accueil Bento & Pomodoro ---
+    in property <int> total_notes_count: 0;
+    in property <int> total_subjects_count: 0;
+    in property <[RecentNoteCard]> recent_notes: [];
+    in property <[SubjectCard]> subject_cards: [];
+    in property <string> pomodoro_display: "25:00";
+    in property <bool> pomodoro_running: false;
+    in property <bool> pomodoro_is_break: false;
+    in property <int> pomodoro_sessions: 0;
+    callback pomodoro_toggle_requested();
+    callback pomodoro_reset_requested();
+
+    // --- Palette de commandes Ctrl+K ---
+    in-out property <bool> show_command_palette: false;
+    in-out property <string> command_query: "";
+    in property <[CommandItem]> command_items: [];
+    callback open_command_palette_requested();
+    callback command_query_changed(string);
+    callback execute_command_requested(string);
+
+    // --- Inspecteur Outline & Stats ---
+    in property <[OutlineItem]> outline_items: [];
+    in property <int> stat_words: 0;
+    in property <int> stat_read_minutes: 1;
+    in property <int> stat_schemas: 0;
+    in property <int> stat_code_blocks: 0;
+    in property <int> current_subject_color_index: 0;
 
     // --- Sidebar & Recherche FTS5 ---
     in-out property <string> search_query: "";
@@ -448,31 +257,68 @@ export component AppWindow inherits Window {
     in property <string> toast_message: "";
     in-out property <bool> show_toast: false;
 
-    // === SHELL PRINCIPAL ===
+    // === CAPTURE CLAVIER GLOBALE (Ctrl+K, Escape) ===
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "k" || event.text == "K")) {
+                root.show_command_palette = !root.show_command_palette;
+                if (root.show_command_palette) {
+                    root.open_command_palette_requested();
+                }
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                if (root.show_command_palette) {
+                    root.show_command_palette = false;
+                    return accept;
+                }
+                if (root.show_export_menu) {
+                    root.show_export_menu = false;
+                    return accept;
+                }
+                if (root.show_prompt_modal) {
+                    root.show_prompt_modal = false;
+                    return accept;
+                }
+                if (root.show_drawing_modal) {
+                    root.show_drawing_modal = false;
+                    return accept;
+                }
+                if (root.show_revisions_modal) {
+                    root.show_revisions_modal = false;
+                    return accept;
+                }
+                if (root.focus_mode) {
+                    root.focus_mode = false;
+                    root.toggle_focus_mode_requested();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+    }
+
+    // === SHELL PRINCIPAL (ARC / CRAFT FLOATING CANVAS) ===
     HorizontalLayout {
         width: 100%;
         height: 100%;
+        padding: root.focus_mode ? 0px : 8px;
+        spacing: root.focus_mode ? 0px : 8px;
 
-        // === SIDEBAR REPLIABLE ===
-        if !root.sidebar_collapsed : Rectangle {
-            width: 264px;
+        // === SIDEBAR FLOTTANTE ===
+        if !root.sidebar_collapsed && !root.focus_mode : Rectangle {
+            width: 258px;
             background: root.t.sidebar_bg;
 
-            // Bordure droite 1px
-            Rectangle {
-                x: parent.width - 1px;
-                width: 1px;
-                height: 100%;
-                background: root.t.border;
-            }
-
             VerticalLayout {
-                padding: 10px;
+                padding: 8px;
                 spacing: 6px;
 
-                // En-tête "Cahier" + thème + masquer sidebar
+                // En-tête "Cahier" + Accueil + thème + masquer sidebar
                 HorizontalLayout {
-                    height: 30px;
+                    height: 32px;
                     padding-left: 6px;
                     padding-right: 2px;
                     alignment: space-between;
@@ -482,7 +328,7 @@ export component AppWindow inherits Window {
                         alignment: start;
                         Text {
                             text: "Cahier";
-                            font-size: 15px;
+                            font-size: 16px;
                             font-weight: 700;
                             color: root.t.text;
                             vertical-alignment: center;
@@ -490,7 +336,16 @@ export component AppWindow inherits Window {
                     }
 
                     HorizontalLayout {
-                        spacing: 2px;
+                        spacing: 3px;
+                        NotionIconBtn {
+                            icon: "⌂";
+                            active: root.active_screen == 0;
+                            theme: root.t;
+                            clicked => {
+                                root.active_screen = 0;
+                                root.open_home_requested();
+                            }
+                        }
                         NotionIconBtn {
                             icon: root.dark_mode ? "☀" : "☾";
                             theme: root.t;
@@ -503,6 +358,42 @@ export component AppWindow inherits Window {
                             icon: "«";
                             theme: root.t;
                             clicked => { root.sidebar_collapsed = true; }
+                        }
+                    }
+                }
+
+                // Déclencheur Palette Ctrl+K (style Raycast)
+                Rectangle {
+                    height: 32px;
+                    border-radius: 8px;
+                    background: cmd-btn-ta.has-hover ? root.t.hover : root.t.surface;
+                    border-width: 1px;
+                    border-color: root.t.border;
+
+                    cmd-btn-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show_command_palette = true;
+                            root.open_command_palette_requested();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 8px;
+                        alignment: space-between;
+                        Text { text: "Actions & recherche..."; font-size: 12px; color: root.t.text_muted; vertical-alignment: center; }
+                        Rectangle {
+                            height: 18px;
+                            border-radius: 4px;
+                            background: root.t.surface_subtle;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            HorizontalLayout {
+                                padding-left: 5px;
+                                padding-right: 5px;
+                                Text { text: "Ctrl+K"; font-size: 10px; font-weight: 600; color: root.t.text_muted; vertical-alignment: center; }
+                            }
                         }
                     }
                 }
@@ -787,17 +678,13 @@ export component AppWindow inherits Window {
                                 padding-right: 8px;
                                 spacing: 8px;
 
-                                // Pastille couleur selon kind: cours / fiche / exercices / autre
+                                // Pastille couleur selon la matière
                                 Rectangle {
-                                    width: 7px;
-                                    height: 7px;
-                                    y: 11px;
-                                    border-radius: 3.5px;
-                                    background: entry.kind == "cours"
-                                        ? root.t.accent
-                                        : (entry.kind == "fiche"
-                                            ? root.t.success
-                                            : (entry.kind == "exercices" ? root.t.orange : root.t.text_faint));
+                                    width: 8px;
+                                    height: 8px;
+                                    y: 10px;
+                                    border-radius: 4px;
+                                    background: ThemeHelper.subject_color(entry.color_index, root.dark_mode);
                                 }
 
                                 Text {
@@ -809,6 +696,66 @@ export component AppWindow inherits Window {
                                     overflow: elide;
                                     horizontal-stretch: 1;
                                 }
+
+                                Text {
+                                    text: entry.kind == "fiche" ? "F" : (entry.kind == "exercices" ? "TD" : "");
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    color: root.t.text_faint;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pied de sidebar : Mini-widget Pomodoro
+                Rectangle {
+                    height: 36px;
+                    border-radius: 9px;
+                    background: root.pomodoro_running
+                        ? (root.pomodoro_is_break ? root.t.success_soft : root.t.accent_soft)
+                        : root.t.surface;
+                    border-width: 1px;
+                    border-color: root.pomodoro_running ? root.t.accent : root.t.border;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 6px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text {
+                                text: root.pomodoro_is_break ? "Pause" : "Focus";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: root.t.text_muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.pomodoro_display;
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: root.pomodoro_running ? root.t.accent : root.t.text;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 2px;
+                            NotionIconBtn {
+                                icon: root.pomodoro_running ? "⏸" : "▶";
+                                size: 24px;
+                                theme: root.t;
+                                clicked => { root.pomodoro_toggle_requested(); }
+                            }
+                            NotionIconBtn {
+                                icon: "↺";
+                                size: 24px;
+                                theme: root.t;
+                                clicked => { root.pomodoro_reset_requested(); }
                             }
                         }
                     }
@@ -816,20 +763,26 @@ export component AppWindow inherits Window {
             }
         }
 
-        // === ZONE PRINCIPALE ===
+        // === SURFACE PRINCIPALE FLOTTANTE (CARTE ARRONDIE 12px) ===
         Rectangle {
             horizontal-stretch: 1;
             height: 100%;
-            background: root.t.bg;
+            border-radius: root.focus_mode ? 0px : 12px;
+            background: root.t.surface;
+            border-width: root.focus_mode ? 0px : 1px;
+            border-color: root.t.border;
+            drop-shadow-blur: root.focus_mode ? 0px : 16px;
+            drop-shadow-color: root.t.shadow;
+            clip: true;
 
             VerticalLayout {
                 width: 100%;
                 height: 100%;
 
-            // --- TOPBAR ---
+            // --- TOPBAR STUDIO ---
             Rectangle {
-                height: 46px;
-                background: root.t.bg;
+                height: 48px;
+                background: root.t.surface;
 
                 Rectangle {
                     y: parent.height - 1px;
@@ -843,23 +796,40 @@ export component AppWindow inherits Window {
                     padding-right: 16px;
                     alignment: space-between;
 
-                    // Gauche: bouton réouvrir sidebar + fil d'Ariane
+                    // Gauche: réouvrir sidebar + fil d'Ariane coloré
                     HorizontalLayout {
                         spacing: 10px;
                         alignment: start;
 
-                        if root.sidebar_collapsed : NotionIconBtn {
+                        if root.sidebar_collapsed && !root.focus_mode : NotionIconBtn {
                             icon: "☰";
                             y: 10px;
                             theme: root.t;
                             clicked => { root.sidebar_collapsed = false; }
                         }
 
-                        HorizontalLayout {
-                            spacing: 6px;
+                        if root.active_screen == 0 || !root.has_current_note : Text {
+                            text: "Accueil · Hub d'étude";
+                            font-size: 13.5px;
+                            font-weight: 600;
+                            color: root.t.text;
+                            vertical-alignment: center;
+                        }
+
+                        if root.active_screen == 1 && root.has_current_note : HorizontalLayout {
+                            spacing: 7px;
+                            alignment: start;
+                            Rectangle {
+                                y: 19px;
+                                width: 9px;
+                                height: 9px;
+                                border-radius: 4.5px;
+                                background: ThemeHelper.subject_color(root.current_subject_color_index, root.dark_mode);
+                            }
                             Text {
                                 text: root.current_subject;
                                 font-size: 13px;
+                                font-weight: 500;
                                 color: root.t.text_muted;
                                 vertical-alignment: center;
                             }
@@ -871,7 +841,7 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: root.current_title == "" ? "Sans titre" : root.current_title;
-                                font-size: 13px;
+                                font-size: 13.5px;
                                 font-weight: 600;
                                 color: root.t.text;
                                 vertical-alignment: center;
@@ -880,22 +850,22 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Droite: save_status + Vue Écrire/Split/Lire + Exporter + Prompt Gemini + Supprimer
+                    // Droite: Statut + Écrire|Split|Lire + Focus + Plan + Exporter + Gemini + Supprimer
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: 6px;
                         alignment: end;
 
-                        if root.save_status != "" : Text {
+                        if root.save_status != "" && root.active_screen == 1 : Text {
                             text: root.save_status;
-                            font-size: 12px;
+                            font-size: 11.5px;
                             color: root.t.text_faint;
                             vertical-alignment: center;
                         }
 
-                        if root.has_current_note : Rectangle {
+                        if root.has_current_note && root.active_screen == 1 : Rectangle {
                             y: 9px;
-                            height: 28px;
-                            border-radius: 6px;
+                            height: 30px;
+                            border-radius: 8px;
                             background: root.t.surface_subtle;
                             border-width: 1px;
                             border-color: root.t.border;
@@ -908,8 +878,34 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        if root.has_current_note : NotionBtn {
-                            y: 9px;
+                        if root.has_current_note && root.active_screen == 1 : NotionBtn {
+                            y: 10px;
+                            label: root.focus_mode ? "Quitter Focus" : "Focus";
+                            compact: true;
+                            variant: "subtle";
+                            active: root.focus_mode;
+                            theme: root.t;
+                            clicked => {
+                                root.focus_mode = !root.focus_mode;
+                                root.toggle_focus_mode_requested();
+                            }
+                        }
+
+                        if root.has_current_note && root.active_screen == 1 && !root.focus_mode : NotionBtn {
+                            y: 10px;
+                            label: "Plan";
+                            compact: true;
+                            variant: "subtle";
+                            active: root.show_outline_panel;
+                            theme: root.t;
+                            clicked => {
+                                root.show_outline_panel = !root.show_outline_panel;
+                                root.toggle_outline_requested();
+                            }
+                        }
+
+                        if root.has_current_note && root.active_screen == 1 && !root.focus_mode : NotionBtn {
+                            y: 10px;
                             label: "Exporter ▾";
                             compact: true;
                             variant: "outline";
@@ -917,11 +913,11 @@ export component AppWindow inherits Window {
                             clicked => { root.show_export_menu = !root.show_export_menu; }
                         }
 
-                        NotionBtn {
-                            y: 9px;
-                            label: "Prompt Gemini";
+                        if !root.focus_mode : NotionBtn {
+                            y: 10px;
+                            label: "✦ Gemini";
                             compact: true;
-                            variant: "subtle";
+                            variant: "accent";
                             theme: root.t;
                             clicked => {
                                 root.prompt_tab = 0;
@@ -930,7 +926,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        if root.has_current_note : NotionIconBtn {
+                        if root.has_current_note && root.active_screen == 1 && !root.focus_mode : NotionIconBtn {
                             y: 10px;
                             icon: "🗑";
                             danger: true;
@@ -941,56 +937,54 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // --- CONTENU PRINCIPAL : ÉTAT VIDE OU PAGE NOTION ---
-            if !root.has_current_note : Rectangle {
+            // --- VUE 0 : ACCUEIL BENTO (HUB D'ÉTUDE) ---
+            if root.active_screen == 0 || !root.has_current_note : BentoDashboard {
                 vertical-stretch: 1;
-                background: root.t.bg;
-
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 14px;
-
-                    Text {
-                        text: "Aucune page ouverte";
-                        font-size: 22px;
-                        font-weight: 700;
-                        color: root.t.text;
-                        horizontal-alignment: center;
-                    }
-                    Text {
-                        text: "Créez une page de cours, ou convertissez un PDF / DOCX en Markdown via Gemini.";
-                        font-size: 13.5px;
-                        color: root.t.text_muted;
-                        horizontal-alignment: center;
-                    }
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 10px;
-                        padding-top: 6px;
-
-                        NotionBtn {
-                            label: "Nouvelle page";
-                            variant: "primary";
-                            theme: root.t;
-                            clicked => { root.new_note_requested(); }
-                        }
-                        NotionBtn {
-                            label: "Convertir un PDF / DOCX";
-                            variant: "outline";
-                            theme: root.t;
-                            clicked => {
-                                root.prompt_tab = 1;
-                                root.show_prompt_modal = true;
-                                root.open_prompt_modal(1);
-                            }
-                        }
-                    }
+                theme: root.t;
+                dark_mode: root.dark_mode;
+                total_notes: root.total_notes_count;
+                total_subjects: root.total_subjects_count;
+                total_decks: root.revisions_count;
+                pomodoro_sessions: root.pomodoro_sessions;
+                pomodoro_display: root.pomodoro_display;
+                pomodoro_running: root.pomodoro_running;
+                recent_notes: root.recent_notes;
+                subject_cards: root.subject_cards;
+                decks: root.decks;
+                open_note(id) => {
+                    root.active_screen = 1;
+                    root.open_note_requested(id);
                 }
+                new_note => { root.new_note_requested(); }
+                open_prompt(tab) => {
+                    root.prompt_tab = tab;
+                    root.show_prompt_modal = true;
+                    root.open_prompt_modal(tab);
+                }
+                open_drawing => {
+                    root.show_drawing_modal = true;
+                    root.open_drawing_requested();
+                }
+                open_command_palette => {
+                    root.show_command_palette = true;
+                    root.open_command_palette_requested();
+                }
+                open_revisions => {
+                    root.revision_mode = 0;
+                    root.show_revisions_modal = true;
+                    root.open_revisions_requested();
+                }
+                start_deck(id) => {
+                    root.show_revisions_modal = true;
+                    root.start_deck_requested(id);
+                }
+                pomodoro_toggle => { root.pomodoro_toggle_requested(); }
             }
 
-            if root.has_current_note : Rectangle {
+            // --- VUE 1 : STUDIO DE COURS ---
+            if root.active_screen == 1 && root.has_current_note : Rectangle {
                 vertical-stretch: 1;
-                background: root.t.bg;
+                background: root.t.surface;
 
                 VerticalLayout {
                     width: 100%;
@@ -1010,8 +1004,8 @@ export component AppWindow inherits Window {
                         edited(val) => { root.note_title_edited(val); }
                     }
 
-                    // Propriétés compactes sur une seule ligne (Matière + Type + Tags)
-                    Rectangle {
+                    // Propriétés compactes sur une seule ligne (masquées en mode Focus)
+                    if !root.focus_mode : Rectangle {
                         horizontal-stretch: 1;
                         border-radius: 7px;
                         background: root.t.surface_subtle;
@@ -1572,6 +1566,98 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+
+                        // Panneau Inspecteur droit pliable (Plan Outline + Statistiques)
+                        if root.show_outline_panel && !root.focus_mode : Rectangle {
+                            width: 244px;
+                            vertical-stretch: 1;
+                            border-radius: 8px;
+                            background: root.t.surface_subtle;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            clip: true;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 12px;
+
+                                Text {
+                                    text: "Statistiques";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: root.t.text_muted;
+                                }
+
+                                Rectangle {
+                                    border-radius: 8px;
+                                    background: root.t.surface;
+                                    border-width: 1px;
+                                    border-color: root.t.border;
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text { text: "Mots"; font-size: 12px; color: root.t.text_muted; }
+                                            Text { text: root.stat_words; font-size: 12px; font-weight: 700; color: root.t.text; }
+                                        }
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text { text: "Lecture"; font-size: 12px; color: root.t.text_muted; }
+                                            Text { text: @tr("~{} min", root.stat_read_minutes); font-size: 12px; font-weight: 700; color: root.t.text; }
+                                        }
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text { text: "Schémas"; font-size: 12px; color: root.t.text_muted; }
+                                            Text { text: root.stat_schemas; font-size: 12px; font-weight: 700; color: root.t.accent; }
+                                        }
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text { text: "Blocs code"; font-size: 12px; color: root.t.text_muted; }
+                                            Text { text: root.stat_code_blocks; font-size: 12px; font-weight: 700; color: root.t.text; }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: root.t.border; }
+
+                                Text {
+                                    text: "Table des matières";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: root.t.text_muted;
+                                }
+
+                                sv-outline := ScrollView {
+                                    vertical-stretch: 1;
+                                    VerticalLayout {
+                                        width: sv-outline.visible-width;
+                                        spacing: 4px;
+                                        alignment: start;
+
+                                        if root.outline_items.length == 0 : Text {
+                                            text: "Ajoutez des titres (#, ##, ###) pour générer le plan.";
+                                            font-size: 12px;
+                                            color: root.t.text_faint;
+                                            wrap: word-wrap;
+                                        }
+
+                                        for item in root.outline_items : HorizontalLayout {
+                                            padding-left: item.level == 1 ? 0px : (item.level == 2 ? 10px : 20px);
+                                            padding-top: 2px;
+                                            padding-bottom: 2px;
+                                            Text {
+                                                text: item.title;
+                                                font-size: item.level == 1 ? 12.5px : 12px;
+                                                font-weight: item.level <= 2 ? 600 : 400;
+                                                color: item.level <= 2 ? root.t.text : root.t.text_muted;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1759,7 +1845,7 @@ export component AppWindow inherits Window {
                             border-radius: 6px;
                             border-width: 1px;
                             border-color: root.t.border;
-                            background: root.t.bg;
+                            background: root.t.surface;
 
                             sv-picker := ScrollView {
                                 VerticalLayout {
@@ -2721,7 +2807,20 @@ export component AppWindow inherits Window {
         }
     }
 
-    // === 7. TOAST NOTIFICATION ===
+    // === 7. PALETTE DE COMMANDES CTRL+K (RAYCAST) ===
+    if root.show_command_palette : CommandPaletteOverlay {
+        theme: root.t;
+        query <=> root.command_query;
+        items: root.command_items;
+        query_changed(q) => { root.command_query_changed(q); }
+        execute_command(id) => {
+            root.show_command_palette = false;
+            root.execute_command_requested(id);
+        }
+        close_requested => { root.show_command_palette = false; }
+    }
+
+    // === 8. TOAST NOTIFICATION ===
     if root.show_toast && root.toast_message != "" : Rectangle {
         x: (parent.width - self.width) / 2;
         y: parent.height - 56px;

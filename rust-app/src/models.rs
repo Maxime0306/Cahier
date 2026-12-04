@@ -355,13 +355,16 @@ pub struct AppSettings {
     pub draw_color: String,
     pub draw_width: u32,
     pub draw_grid: bool,
+    pub show_outline: bool,
+    pub focus_mode: bool,
+    pub pomodoro_sessions: u32,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: "light".to_string(),
-            view_mode: "edit".to_string(),
+            view_mode: "split".to_string(),
             sidebar_collapsed: false,
             collapsed_subjects: Vec::new(),
             last_note_id: None,
@@ -375,6 +378,9 @@ impl Default for AppSettings {
             draw_color: "#2f2f2f".to_string(),
             draw_width: 4,
             draw_grid: true,
+            show_outline: false,
+            focus_mode: false,
+            pomodoro_sessions: 0,
         }
     }
 }

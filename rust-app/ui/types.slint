@@ -1,0 +1,84 @@
+// === STRUCTS PARTAGÉES RUST <-> SLINT ===
+
+export struct SidebarEntry {
+    is_subject: bool,
+    subject: string,
+    note_id: string,
+    title: string,
+    kind: string,
+    active: bool,
+    collapsed: bool,
+    color_index: int,
+}
+
+export struct PreviewBlock {
+    kind: string, // "h1" | "h2" | "h3" | "paragraph" | "list" | "quote" | "code" | "math" | "image"
+    text: string,
+    lang: string,
+    image: image,
+    image_filename: string,
+    image_alt: string,
+}
+
+export struct OutlineItem {
+    level: int,
+    title: string,
+}
+
+export struct CommandItem {
+    id: string,
+    title: string,
+    subtitle: string,
+    category: string,
+    shortcut: string,
+}
+
+export struct RecentNoteCard {
+    id: string,
+    title: string,
+    subject: string,
+    kind: string,
+    excerpt: string,
+    color_index: int,
+}
+
+export struct SubjectCard {
+    name: string,
+    count: int,
+    color_index: int,
+}
+
+export struct PickerNoteItem {
+    id: string,
+    title: string,
+    subject: string,
+    selected: bool,
+}
+
+export struct GrammarSuggestionItem {
+    index: int,
+    original: string,
+    message: string,
+    primary_replacement: string,
+}
+
+export struct SymbolItem {
+    sym: string,
+    latex: string,
+    name: string,
+}
+
+export struct DeckSummaryItem {
+    id: string,
+    title: string,
+    subject: string,
+    deck_type: string,
+    count: int,
+}
+
+export struct SearchHitItem {
+    id: string,
+    title: string,
+    subject: string,
+    snippet: string,
+}

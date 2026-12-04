@@ -504,6 +504,18 @@ fn draw_bitmap_text(img: &mut RgbaImage, start_x: i32, start_y: i32, text: &str,
     }
 }
 
+fn subject_color_index(name: &str) -> i32 {
+    let mut hash: u32 = 5381;
+    for b in name.bytes() {
+        hash = hash.wrapping_mul(33).wrapping_add(b as u32);
+    }
+    (hash % 8) as i32
+}
+
+fn format_mm_ss(secs: u32) -> String {
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
 fn load_png_as_slint_image(path: &std::path::Path) -> Option<SlintImage> {
     let dyn_img = image::open(path).ok()?;
     let rgba = dyn_img.to_rgba8();
@@ -518,6 +530,9 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
     let img_re = Regex::new(r"^!\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp))(?:\?[^)]*)?\)$").unwrap();
     let lines: Vec<&str> = raw.lines().collect();
     let mut blocks: Vec<PreviewBlock> = Vec::new();
+    let mut outline: Vec<OutlineItem> = Vec::new();
+    let mut schema_count: i32 = 0;
+    let mut code_count: i32 = 0;
     let mut i = 0;
 
     while i < lines.len() {
@@ -539,6 +554,7 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             if i < lines.len() {
                 i += 1;
             }
+            code_count += 1;
             blocks.push(PreviewBlock {
                 kind: "code".into(),
                 text: code_lines.join("\n").into(),
@@ -586,6 +602,7 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
                 .get_asset_path(filename)
                 .and_then(|p| load_png_as_slint_image(&p))
                 .unwrap_or_default();
+            schema_count += 1;
             blocks.push(PreviewBlock {
                 kind: "image".into(),
                 text: "".into(),
@@ -600,9 +617,11 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
 
         // Titres
         if let Some(t) = line.strip_prefix("### ").or_else(|| line.strip_prefix("#### ")) {
+            let clean = t.trim();
+            outline.push(OutlineItem { level: 3, title: clean.into() });
             blocks.push(PreviewBlock {
                 kind: "h3".into(),
-                text: t.trim().into(),
+                text: clean.into(),
                 lang: "".into(),
                 image: SlintImage::default(),
                 image_filename: "".into(),
@@ -612,9 +631,11 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             continue;
         }
         if let Some(t) = line.strip_prefix("## ") {
+            let clean = t.trim();
+            outline.push(OutlineItem { level: 2, title: clean.into() });
             blocks.push(PreviewBlock {
                 kind: "h2".into(),
-                text: t.trim().into(),
+                text: clean.into(),
                 lang: "".into(),
                 image: SlintImage::default(),
                 image_filename: "".into(),
@@ -624,9 +645,11 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             continue;
         }
         if let Some(t) = line.strip_prefix("# ") {
+            let clean = t.trim();
+            outline.push(OutlineItem { level: 1, title: clean.into() });
             blocks.push(PreviewBlock {
                 kind: "h1".into(),
-                text: t.trim().into(),
+                text: clean.into(),
                 lang: "".into(),
                 image: SlintImage::default(),
                 image_filename: "".into(),
@@ -676,6 +699,13 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
         i += 1;
     }
 
+    let words = raw.split_whitespace().count() as i32;
+    let read_mins = ((words as f32) / 200.0).ceil().max(1.0) as i32;
+    ui.set_stat_words(words);
+    ui.set_stat_read_minutes(read_mins);
+    ui.set_stat_schemas(schema_count);
+    ui.set_stat_code_blocks(code_count);
+    ui.set_outline_items(ModelRc::new(VecModel::from(outline)));
     ui.set_preview_blocks(ModelRc::new(VecModel::from(blocks)));
 }
 
@@ -696,6 +726,9 @@ struct AppState {
     draw_engine: DrawEngine,
     settings: AppSettings,
     dirty_note: bool,
+    pomodoro_remaining_secs: u32,
+    pomodoro_running: bool,
+    pomodoro_is_break: bool,
 }
 
 fn resolve_data_dir() -> PathBuf {
@@ -792,6 +825,7 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
     let mut entries: Vec<SidebarEntry> = Vec::new();
     for s in &sub_names {
         let collapsed = st.collapsed_subjects.contains(s);
+        let col_idx = subject_color_index(s);
         entries.push(SidebarEntry {
             is_subject: true,
             subject: s.as_str().into(),
@@ -800,6 +834,7 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
             kind: "".into(),
             active: false,
             collapsed,
+            color_index: col_idx,
         });
         if !collapsed {
             if let Some(list) = by_subject.get(s) {
@@ -812,6 +847,7 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
                         kind: n.kind.as_str().into(),
                         active: n.id == active_id,
                         collapsed: false,
+                        color_index: col_idx,
                     });
                 }
             }
@@ -819,6 +855,34 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
     }
     ui.set_sidebar_entries(ModelRc::new(VecModel::from(entries)));
     ui.set_revisions_count(st.decks.len() as i32);
+
+    // Bento Dashboard data
+    ui.set_total_notes_count(st.notes.len() as i32);
+    ui.set_total_subjects_count(sub_names.len() as i32);
+    let recent: Vec<RecentNoteCard> = st
+        .notes
+        .iter()
+        .take(5)
+        .map(|n| RecentNoteCard {
+            id: n.id.as_str().into(),
+            title: n.title.as_str().into(),
+            subject: n.subject.as_str().into(),
+            kind: n.kind.as_str().into(),
+            excerpt: n.excerpt.as_str().into(),
+            color_index: subject_color_index(&n.subject),
+        })
+        .collect();
+    ui.set_recent_notes(ModelRc::new(VecModel::from(recent)));
+
+    let sub_cards: Vec<SubjectCard> = sub_names
+        .iter()
+        .map(|s| SubjectCard {
+            name: s.as_str().into(),
+            count: by_subject.get(s).map(|v| v.len()).unwrap_or(0) as i32,
+            color_index: subject_color_index(s),
+        })
+        .collect();
+    ui.set_subject_cards(ModelRc::new(VecModel::from(sub_cards)));
 
     let deck_items: Vec<DeckSummaryItem> = st
         .decks
@@ -895,7 +959,9 @@ fn sync_symbols(ui: &AppWindow) {
 fn open_note_in_ui(ui: &AppWindow, st: &mut AppState, note_id: &str) {
     if let Ok(Some(note)) = st.storage.get_note(note_id) {
         ui.set_has_current_note(true);
+        ui.set_active_screen(1);
         ui.set_current_subject(note.subject.as_str().into());
+        ui.set_current_subject_color_index(subject_color_index(&note.subject));
         ui.set_current_title(note.title.as_str().into());
         ui.set_note_title(note.title.as_str().into());
         ui.set_note_content(note.content.as_str().into());
@@ -1014,7 +1080,61 @@ fn persist_ui_settings(ui: &AppWindow, st: &mut AppState) {
     st.settings.draw_color = st.draw_engine.color_hex.clone();
     st.settings.draw_width = st.draw_engine.width as u32;
     st.settings.draw_grid = st.draw_engine.grid;
+    st.settings.show_outline = ui.get_show_outline_panel();
+    st.settings.focus_mode = ui.get_focus_mode();
     let _ = st.storage.save_settings(&st.settings);
+}
+
+fn sync_command_palette(ui: &AppWindow, st: &AppState, query: &str) {
+    let q = query.trim().to_lowercase();
+    let static_cmds = [
+        ("cmd:new_note", "Nouveau cours", "Créer une nouvelle page Markdown", "Action", ""),
+        ("cmd:home", "Accueil · Hub d'étude", "Afficher le tableau de bord Bento", "Navigation", ""),
+        ("cmd:prompt", "Prompt Gemini multi-cours", "Combiner plusieurs cours pour Gemini Hydrogen Low", "IA", ""),
+        ("cmd:convert", "Convertir un PDF / DOCX", "Générer le prompt de conversion Markdown", "IA", ""),
+        ("cmd:drawing", "Dessiner un schéma", "Ouvrir le tableau de dessin à la souris", "Outil", ""),
+        ("cmd:revisions", "Ouvrir mes Révisions", "Lancer Flashcards ou QCM", "Étude", ""),
+        ("cmd:focus", "Basculer le Mode Focus / Zen", "Masquer les panneaux annexes", "Vue", "Esc"),
+        ("cmd:outline", "Afficher / masquer le Plan (Outline)", "Table des matières et statistiques du cours", "Vue", ""),
+        ("cmd:pomodoro", "Démarrer / Pause Pomodoro", "Cycle d'étude 25 min / 5 min", "Focus", ""),
+        ("cmd:theme", "Changer de thème (Papier / Ardoise)", "Basculer clair / sombre", "Apparence", ""),
+        ("cmd:export_pdf", "Exporter le cours en PDF", "Enregistrer dans data/exports/", "Export", ""),
+        ("cmd:export_docx", "Exporter le cours en Word (.docx)", "Enregistrer dans data/exports/", "Export", ""),
+    ];
+
+    let mut items: Vec<CommandItem> = Vec::new();
+
+    // 1. Résultats de cours FTS5 si requête non vide
+    if !q.is_empty() {
+        for hit in st.storage.search_notes(query.trim(), 8).unwrap_or_default() {
+            items.push(CommandItem {
+                id: format!("note:{}", hit.id).into(),
+                title: hit.title.into(),
+                subtitle: format!("{} · {}", hit.subject, hit.snippet.replace("<mark>", "").replace("</mark>", "")).into(),
+                category: "Cours".into(),
+                shortcut: "↵".into(),
+            });
+        }
+    }
+
+    // 2. Commandes filtrées
+    for (id, title, sub, cat, sc) in static_cmds {
+        if q.is_empty()
+            || title.to_lowercase().contains(&q)
+            || sub.to_lowercase().contains(&q)
+            || cat.to_lowercase().contains(&q)
+        {
+            items.push(CommandItem {
+                id: id.into(),
+                title: title.into(),
+                subtitle: sub.into(),
+                category: cat.into(),
+                shortcut: sc.into(),
+            });
+        }
+    }
+
+    ui.set_command_items(ModelRc::new(VecModel::from(items)));
 }
 
 fn render_revision_step(ui: &AppWindow, st: &AppState) {
@@ -1086,6 +1206,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let toast_timer = Rc::new(Timer::default());
     let autosave_timer = Rc::new(Timer::default());
+    let pomodoro_timer = Rc::new(Timer::default());
 
     let collapsed_set: HashSet<String> = settings.collapsed_subjects.iter().cloned().collect();
     let draw_engine = DrawEngine::new(
@@ -1111,6 +1232,9 @@ fn main() -> Result<(), slint::PlatformError> {
         draw_engine,
         settings: settings.clone(),
         dirty_note: false,
+        pomodoro_remaining_secs: 25 * 60,
+        pomodoro_running: false,
+        pomodoro_is_break: false,
     }));
 
     // Appliquer les réglages persistants
@@ -1121,6 +1245,10 @@ fn main() -> Result<(), slint::PlatformError> {
         _ => 1,
     });
     ui.set_sidebar_collapsed(settings.sidebar_collapsed);
+    ui.set_show_outline_panel(settings.show_outline);
+    ui.set_focus_mode(settings.focus_mode);
+    ui.set_pomodoro_sessions(settings.pomodoro_sessions as i32);
+    ui.set_pomodoro_display(format_mm_ss(25 * 60).into());
     ui.set_grammar_lang_index(if settings.grammar_lang == "en" { 1 } else { 0 });
     ui.set_symbols_latex_mode(settings.symbol_mode == "latex");
     ui.set_symbols_category_index(match settings.symbol_cat.as_str() {
@@ -1187,6 +1315,171 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = Command::new("xdg-open")
                 .arg("https://gemini.google.com/app")
                 .spawn();
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_toggle_focus_mode_requested(move || {
+            if let Some(u) = ui_w.upgrade() {
+                persist_ui_settings(&u, &mut st_c.borrow_mut());
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_toggle_outline_requested(move || {
+            if let Some(u) = ui_w.upgrade() {
+                persist_ui_settings(&u, &mut st_c.borrow_mut());
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_open_home_requested(move || {
+            if let Some(u) = ui_w.upgrade() {
+                let mut st = st_c.borrow_mut();
+                if st.dirty_note {
+                    save_current_note(&u, &mut st);
+                }
+                sync_sidebar_and_subjects(&u, &mut st);
+                u.set_active_screen(0);
+            }
+        });
+    }
+
+    // Minuteur Pomodoro (25:00 Focus / 05:00 Pause)
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let pt = pomodoro_timer.clone();
+        let tt = toast_timer.clone();
+        ui.on_pomodoro_toggle_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let running = {
+                let mut st = st_c.borrow_mut();
+                st.pomodoro_running = !st.pomodoro_running;
+                st.pomodoro_running
+            };
+            u.set_pomodoro_running(running);
+            if running {
+                let ui_w2 = ui_w.clone();
+                let st_c2 = st_c.clone();
+                let tt2 = tt.clone();
+                pt.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                    let Some(u2) = ui_w2.upgrade() else { return };
+                    let mut st = st_c2.borrow_mut();
+                    if !st.pomodoro_running {
+                        return;
+                    }
+                    if st.pomodoro_remaining_secs > 0 {
+                        st.pomodoro_remaining_secs -= 1;
+                    }
+                    if st.pomodoro_remaining_secs == 0 {
+                        if !st.pomodoro_is_break {
+                            st.pomodoro_is_break = true;
+                            st.pomodoro_remaining_secs = 5 * 60;
+                            st.settings.pomodoro_sessions += 1;
+                            let _ = st.storage.save_settings(&st.settings);
+                            u2.set_pomodoro_sessions(st.settings.pomodoro_sessions as i32);
+                            u2.set_pomodoro_is_break(true);
+                            show_toast(&u2, &tt2, "Session Focus terminée ! 5 min de pause.");
+                        } else {
+                            st.pomodoro_is_break = false;
+                            st.pomodoro_remaining_secs = 25 * 60;
+                            u2.set_pomodoro_is_break(false);
+                            show_toast(&u2, &tt2, "Pause terminée ! Prêt pour une nouvelle session.");
+                        }
+                    }
+                    u2.set_pomodoro_display(format_mm_ss(st.pomodoro_remaining_secs).into());
+                });
+            } else {
+                pt.stop();
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let pt = pomodoro_timer.clone();
+        ui.on_pomodoro_reset_requested(move || {
+            pt.stop();
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            st.pomodoro_running = false;
+            st.pomodoro_is_break = false;
+            st.pomodoro_remaining_secs = 25 * 60;
+            u.set_pomodoro_running(false);
+            u.set_pomodoro_is_break(false);
+            u.set_pomodoro_display(format_mm_ss(25 * 60).into());
+        });
+    }
+
+    // Palette de commandes Ctrl+K (Raycast)
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_open_command_palette_requested(move || {
+            if let Some(u) = ui_w.upgrade() {
+                u.set_command_query("".into());
+                sync_command_palette(&u, &st_c.borrow(), "");
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_command_query_changed(move |q| {
+            if let Some(u) = ui_w.upgrade() {
+                sync_command_palette(&u, &st_c.borrow(), &q);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_execute_command_requested(move |cmd_id| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let id = cmd_id.to_string();
+            if let Some(note_id) = id.strip_prefix("note:") {
+                let mut st = st_c.borrow_mut();
+                if st.dirty_note {
+                    save_current_note(&u, &mut st);
+                }
+                open_note_in_ui(&u, &mut st, note_id);
+                return;
+            }
+            match id.as_str() {
+                "cmd:new_note" => u.invoke_new_note_requested(),
+                "cmd:home" => u.invoke_open_home_requested(),
+                "cmd:prompt" => {
+                    u.set_prompt_tab(0);
+                    u.set_show_prompt_modal(true);
+                    u.invoke_open_prompt_modal(0);
+                }
+                "cmd:convert" => {
+                    u.set_prompt_tab(1);
+                    u.set_show_prompt_modal(true);
+                    u.invoke_open_prompt_modal(1);
+                }
+                "cmd:drawing" => u.invoke_open_drawing_requested(),
+                "cmd:revisions" => u.invoke_open_revisions_requested(),
+                "cmd:focus" => {
+                    u.set_focus_mode(!u.get_focus_mode());
+                    u.invoke_toggle_focus_mode_requested();
+                }
+                "cmd:outline" => {
+                    u.set_show_outline_panel(!u.get_show_outline_panel());
+                    u.invoke_toggle_outline_requested();
+                }
+                "cmd:pomodoro" => u.invoke_pomodoro_toggle_requested(),
+                "cmd:theme" => u.invoke_toggle_theme_requested(),
+                "cmd:export_pdf" => u.invoke_export_requested("pdf".into()),
+                "cmd:export_docx" => u.invoke_export_requested("docx".into()),
+                _ => {}
+            }
         });
     }
 

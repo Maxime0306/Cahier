@@ -368,6 +368,9 @@ Voici tes révisions basées sur le cours !
             draw_color: "#2383e2".to_string(),
             draw_width: 9,
             draw_grid: false,
+            show_outline: true,
+            focus_mode: true,
+            pomodoro_sessions: 3,
         };
         s1.save_settings(&updated).unwrap();
         assert!(tmp.path().join("settings.json").exists());

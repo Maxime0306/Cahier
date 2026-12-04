@@ -1,0 +1,163 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { StudioPalette } from "theme.slint";
+import { CommandItem } from "types.slint";
+
+// === PALETTE DE COMMANDES CTRL+K (STYLE RAYCAST) ===
+
+export component CommandPaletteOverlay inherits Rectangle {
+    in property <StudioPalette> theme;
+    in-out property <string> query;
+    in property <[CommandItem]> items;
+    callback query_changed(string);
+    callback execute_command(string);
+    callback close_requested();
+
+    width: 100%;
+    height: 100%;
+    background: #00000055;
+
+    TouchArea {
+        clicked => { root.close_requested(); }
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 84px;
+        width: Math.min(600px, parent.width - 48px);
+        height: Math.min(460px, parent.height - 140px);
+        border-radius: 14px;
+        background: root.theme.surface;
+        border-width: 1px;
+        border-color: root.theme.border_strong;
+        drop-shadow-blur: 32px;
+        drop-shadow-color: #00000048;
+        clip: true;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit {
+                    horizontal-stretch: 1;
+                    text <=> root.query;
+                    placeholder-text: "Rechercher un cours ou taper une action (PDF, Focus, Pomodoro, Gemini...)";
+                    font-size: 14px;
+                    edited(val) => { root.query_changed(val); }
+                    accepted => {
+                        if (root.items.length > 0) {
+                            root.execute_command(root.items[0].id);
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 28px;
+                    border-radius: 6px;
+                    background: root.theme.surface_subtle;
+                    border-width: 1px;
+                    border-color: root.theme.border;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text { text: "Esc"; font-size: 11px; color: root.theme.text_muted; vertical-alignment: center; }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: root.theme.border; }
+
+            sv := ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    width: sv.visible-width;
+                    spacing: 4px;
+                    alignment: start;
+
+                    if root.items.length == 0 : Text {
+                        text: "Aucun résultat pour cette recherche.";
+                        font-size: 13px;
+                        color: root.theme.text_muted;
+                    }
+
+                    for item in root.items : Rectangle {
+                        height: 44px;
+                        border-radius: 8px;
+                        background: row-ta.has-hover ? root.theme.hover : transparent;
+
+                        row-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.execute_command(item.id); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: space-between;
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: item.title;
+                                    font-size: 13.5px;
+                                    font-weight: 600;
+                                    color: root.theme.text;
+                                    overflow: elide;
+                                }
+                                if item.subtitle != "" : Text {
+                                    text: item.subtitle;
+                                    font-size: 11.5px;
+                                    color: root.theme.text_muted;
+                                    overflow: elide;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+
+                                Rectangle {
+                                    height: 20px;
+                                    border-radius: 5px;
+                                    background: root.theme.surface_subtle;
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        Text {
+                                            text: item.category;
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                            color: root.theme.text_muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if item.shortcut != "" : Rectangle {
+                                    height: 20px;
+                                    border-radius: 5px;
+                                    background: root.theme.accent_soft;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Text {
+                                            text: item.shortcut;
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                            color: root.theme.accent;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
