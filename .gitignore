@@ -9,5 +9,4 @@ data/index.db-shm
 data/settings.json
 target/
 rust-app/target/
-.tools/
 .DS_Store

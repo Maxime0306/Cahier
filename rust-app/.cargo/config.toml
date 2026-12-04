@@ -1,10 +1,5 @@
 [build]
-rustc-wrapper = "/home/maxime/Desktop/BUT/Poject/Test/.tools/sccache"
-
-[env]
-SCCACHE_DIR = "/tmp/sccache"
-SCCACHE_SERVER_UDS = "/tmp/sccache.sock"
-XDG_RUNTIME_DIR = "/tmp"
+rustc-wrapper = "sccache"
 
 [target.x86_64-unknown-linux-gnu]
 linker = "clang"
