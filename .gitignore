@@ -6,4 +6,8 @@ data/index.db
 data/index.db-journal
 data/index.db-wal
 data/index.db-shm
+data/settings.json
+target/
+rust-app/target/
+.tools/
 .DS_Store

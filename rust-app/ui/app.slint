@@ -1,0 +1,2486 @@
+import { Button, VerticalBox, HorizontalBox, ScrollView, LineEdit, TextEdit, CheckBox, ComboBox, Slider } from "std-widgets.slint";
+
+// === STRUCTS EXPORTÉES POUR LE BACKEND RUST ===
+
+export struct NoteItem {
+    id: string,
+    title: string,
+    subject: string,
+    kind: string,
+    active: bool,
+}
+
+export struct SubjectGroup {
+    name: string,
+    count: int,
+}
+
+export struct SidebarEntry {
+    is_subject: bool,
+    subject: string,
+    note_id: string,
+    title: string,
+    kind: string,
+    active: bool,
+    collapsed: bool,
+}
+
+export struct PickerNoteItem {
+    id: string,
+    title: string,
+    subject: string,
+    selected: bool,
+}
+
+export struct GrammarSuggestionItem {
+    index: int,
+    original: string,
+    message: string,
+    primary_replacement: string,
+}
+
+export struct SymbolItem {
+    sym: string,
+    latex: string,
+    name: string,
+}
+
+export struct DeckSummaryItem {
+    id: string,
+    title: string,
+    subject: string,
+    deck_type: string,
+    count: int,
+}
+
+export struct SearchHitItem {
+    id: string,
+    title: string,
+    subject: string,
+    snippet: string,
+}
+
+// === PALETTE INTERNE STYLE NOTION ===
+
+struct ThemePalette {
+    bg: color,
+    sidebar_bg: color,
+    surface: color,
+    surface_subtle: color,
+    hover: color,
+    active: color,
+    border: color,
+    border_strong: color,
+    text: color,
+    text_muted: color,
+    text_faint: color,
+    primary: color,
+    primary_text: color,
+    accent: color,
+    accent_soft: color,
+    success: color,
+    success_soft: color,
+    danger: color,
+    danger_soft: color,
+    code_bg: color,
+    orange: color,
+}
+
+// === COMPOSANTS RÉUTILISABLES ===
+
+component NotionBtn inherits Rectangle {
+    in property <string> label;
+    in property <ThemePalette> theme;
+    in property <string> variant: "outline"; // "primary" | "outline" | "subtle" | "danger"
+    in property <bool> compact: false;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: root.compact ? 26px : 32px;
+    border-radius: 6px;
+    border-width: root.variant == "outline" || root.variant == "danger" ? 1px : 0px;
+    border-color: root.variant == "danger" ? root.theme.danger : root.theme.border_strong;
+    background: root.variant == "primary"
+        ? (ta.has-hover ? root.theme.text : root.theme.primary)
+        : root.variant == "danger"
+            ? (ta.has-hover ? root.theme.danger_soft : transparent)
+            : (root.active
+                ? root.theme.accent_soft
+                : (ta.has-hover ? root.theme.hover : (root.variant == "outline" ? root.theme.surface : transparent)));
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: root.compact ? 9px : 12px;
+        padding-right: root.compact ? 9px : 12px;
+        alignment: center;
+        Text {
+            text: root.label;
+            font-size: root.compact ? 12px : 13px;
+            font-weight: root.variant == "primary" || root.active ? 600 : 500;
+            color: root.variant == "primary"
+                ? root.theme.primary_text
+                : (root.variant == "danger"
+                    ? root.theme.danger
+                    : (root.active ? root.theme.accent : root.theme.text));
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component NotionIconBtn inherits Rectangle {
+    in property <string> icon;
+    in property <ThemePalette> theme;
+    in property <bool> danger: false;
+    in property <length> size: 26px;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: 5px;
+    background: ta.has-hover
+        ? (root.danger ? root.theme.danger_soft : root.theme.hover)
+        : transparent;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.icon;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.danger && ta.has-hover ? root.theme.danger : root.theme.text_muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component TabPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <ThemePalette> theme;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 6px;
+    background: root.active ? root.theme.active : (ta.has-hover ? root.theme.hover : transparent);
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+        Text {
+            text: root.label;
+            font-size: 12.5px;
+            font-weight: root.active ? 600 : 500;
+            color: root.active ? root.theme.text : root.theme.text_muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// === FENÊTRE PRINCIPALE ===
+
+export component AppWindow inherits Window {
+    title: "Cahier — Notes de cours";
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 960px;
+    min-height: 640px;
+
+    // --- Thème & mise en page ---
+    in-out property <bool> dark_mode: false;
+    in-out property <bool> sidebar_collapsed: false;
+    callback toggle_theme_requested();
+
+    private property <ThemePalette> t: root.dark_mode ? {
+        bg: #191919,
+        sidebar_bg: #202020,
+        surface: #202020,
+        surface_subtle: #252525,
+        hover: #2c2c2c,
+        active: #323232,
+        border: #2f2f2f,
+        border_strong: #3d3d3d,
+        text: #e6e6e6,
+        text_muted: #999999,
+        text_faint: #6b6b6b,
+        primary: #e8e8e8,
+        primary_text: #191919,
+        accent: #529cca,
+        accent_soft: #529cca29,
+        success: #4dab9a,
+        success_soft: #4dab9a26,
+        danger: #ff7369,
+        danger_soft: #ff736926,
+        code_bg: #252525,
+        orange: #ffa344,
+    } : {
+        bg: #ffffff,
+        sidebar_bg: #f7f7f5,
+        surface: #ffffff,
+        surface_subtle: #f7f7f5,
+        hover: #efefed,
+        active: #e8e8e5,
+        border: #e9e9e7,
+        border_strong: #d8d8d4,
+        text: #37352f,
+        text_muted: #787774,
+        text_faint: #9b9a97,
+        primary: #2f2f2f,
+        primary_text: #ffffff,
+        accent: #2383e2,
+        accent_soft: #2383e21a,
+        success: #0f7b6c,
+        success_soft: #0f7b6c1f,
+        danger: #eb5757,
+        danger_soft: #eb57571f,
+        code_bg: #f7f6f3,
+        orange: #d9730d,
+    };
+
+    background: root.t.bg;
+
+    // --- Sidebar & Recherche FTS5 ---
+    in-out property <string> search_query: "";
+    in property <[SearchHitItem]> search_hits: [];
+    in property <[SidebarEntry]> sidebar_entries: [];
+    in property <int> revisions_count: 0;
+
+    callback search_changed(string);
+    callback open_search_hit(string);
+    callback new_note_requested();
+    callback open_prompt_modal(int);
+    callback open_revisions_requested();
+    callback reindex_requested();
+    callback new_subject_requested();
+    callback toggle_subject_collapsed(string);
+    callback new_note_in_subject(string);
+    callback open_note_requested(string);
+
+    // --- Topbar & Page ouverte ---
+    in property <bool> has_current_note: false;
+    in property <string> current_subject: "Cahier";
+    in property <string> current_title: "Aucune page";
+    in property <string> save_status: "";
+    in-out property <bool> show_export_menu: false;
+
+    callback export_requested(string);
+    callback delete_note_requested();
+
+    // --- Éditeur Page Notion ---
+    in-out property <string> note_title: "";
+    in property <[string]> subject_options: ["Général"];
+    in-out property <int> note_subject_index: 0;
+    in property <[string]> kind_options: ["Cours", "Fiche de révision", "Exercices / TD", "Autre"];
+    in-out property <int> note_kind_index: 0;
+    in-out property <string> note_tags: "";
+    in-out property <string> note_content: "";
+    in property <[string]> grammar_lang_options: ["FR", "EN"];
+    in-out property <int> grammar_lang_index: 0;
+
+    callback note_title_edited(string);
+    callback note_subject_changed(string);
+    callback note_kind_changed(string);
+    callback note_tags_edited(string);
+    callback note_content_edited(string);
+    callback insert_markdown_requested(string);
+    callback open_symbols_requested();
+    callback open_drawing_requested();
+    callback grammar_lang_changed(string);
+    callback check_grammar_requested();
+    callback explain_selection_requested();
+
+    // --- Palette Symboles ---
+    in-out property <bool> show_symbols_panel: false;
+    in-out property <int> symbols_category_index: 0;
+    in-out property <string> symbols_search: "";
+    in-out property <bool> symbols_latex_mode: false;
+    in property <[SymbolItem]> symbols_list: [];
+
+    callback symbols_category_changed(int);
+    callback symbols_search_changed(string);
+    callback insert_symbol_requested(SymbolItem);
+
+    // --- Panneau Correction grammaticale ---
+    in-out property <bool> show_grammar_panel: false;
+    in property <string> grammar_summary: "Aucune analyse";
+    in property <[GrammarSuggestionItem]> grammar_suggestions: [];
+
+    callback grammar_apply_all_requested();
+    callback grammar_apply_one_requested(int);
+
+    // --- Modale Prompt Gemini ---
+    in-out property <bool> show_prompt_modal: false;
+    in-out property <int> prompt_tab: 0; // 0: Sur mes cours, 1: Convertir PDF/DOCX, 2: Importer réponse
+    in-out property <string> picker_filter: "";
+    in property <[PickerNoteItem]> picker_notes: [];
+    in property <int> picker_selected_count: 0;
+    in property <string> excerpt_label: "";
+    in-out property <bool> action_structure: false;
+    in-out property <bool> action_summary: true;
+    in-out property <bool> action_explain: false;
+    in-out property <bool> action_flashcards: false;
+    in-out property <bool> action_qcm: false;
+    in-out property <bool> action_question: false;
+    in-out property <string> ai_question: "";
+    in property <[string]> ai_detail_options: ["Concis", "Standard", "Approfondi"];
+    in-out property <int> ai_detail_index: 1;
+    in-out property <string> ai_level: "BUT / Licence";
+    in-out property <bool> ai_strict_only: false;
+    in-out property <string> generated_prompt: "";
+    in property <string> prompt_stats: "0 car. · ~0 tok.";
+
+    in-out property <int> convert_fidelity_index: 0; // 0: Fidélité complète, 1: Nettoyage léger
+    in-out property <string> convert_extra: "";
+    in-out property <string> convert_prompt_output: "";
+    in property <string> convert_stats: "";
+    in-out property <string> convert_note_title: "";
+    in-out property <int> convert_note_subject_index: 0;
+    in-out property <string> convert_note_content: "";
+
+    in-out property <string> import_title: "";
+    in-out property <int> import_subject_index: 0;
+    in-out property <string> import_raw: "";
+
+    callback picker_filter_changed(string);
+    callback picker_toggle_note(string);
+    callback picker_select_current();
+    callback picker_clear();
+    callback clear_excerpt_requested();
+    callback generate_prompt_requested();
+    callback copy_text_requested(string);
+    callback convert_options_changed();
+    callback save_converted_note_requested();
+    callback import_revision_requested();
+    callback import_note_requested();
+    callback import_insert_requested();
+
+    // --- Modale Dessiner un schéma ---
+    in-out property <bool> show_drawing_modal: false;
+    in property <bool> drawing_editing_existing: false;
+    in-out property <string> draw_tool: "pen";
+    in-out property <string> draw_color: "#2f2f2f";
+    in-out property <float> draw_width: 4;
+    in-out property <bool> draw_grid: true;
+    in property <image> drawing_image;
+    in-out property <string> draw_caption: "";
+
+    callback draw_tool_changed(string);
+    callback draw_color_changed(string);
+    callback draw_width_changed(float);
+    callback draw_grid_changed(bool);
+    callback draw_undo_requested();
+    callback draw_redo_requested();
+    callback draw_clear_requested();
+    callback draw_pointer_down(float, float);
+    callback draw_pointer_move(float, float);
+    callback draw_pointer_up(float, float);
+    callback draw_delete_requested();
+    callback draw_insert_requested();
+
+    // --- Modale Révisions ---
+    in-out property <bool> show_revisions_modal: false;
+    in-out property <int> revision_mode: 0; // 0: liste decks, 1: flashcards, 2: qcm
+    in property <[DeckSummaryItem]> decks: [];
+    in property <string> revision_deck_title: "";
+    in property <int> revision_current_index: 0;
+    in property <int> revision_total_count: 0;
+    in property <int> revision_score: 0;
+    in property <bool> revision_finished: false;
+    in property <string> flashcard_front: "";
+    in property <string> flashcard_back: "";
+    in-out property <bool> flashcard_flipped: false;
+    in property <string> qcm_question: "";
+    in property <string> qcm_choice_a: "";
+    in property <string> qcm_choice_b: "";
+    in property <string> qcm_choice_c: "";
+    in property <string> qcm_choice_d: "";
+    in property <int> qcm_selected_choice: -1;
+    in property <int> qcm_correct_choice: -1;
+    in property <string> qcm_explanation: "";
+
+    callback start_deck_requested(string);
+    callback delete_deck_requested(string);
+    callback flashcard_answer_requested(bool);
+    callback qcm_select_choice(int);
+    callback qcm_next_requested();
+    callback revision_restart_requested();
+    callback revision_back_to_list();
+
+    // --- Modale Création Page / Matière ---
+    in-out property <bool> show_create_dialog: false;
+    in-out property <int> create_dialog_mode: 0; // 0: nouvelle page, 1: nouvelle matière
+    in-out property <string> create_dialog_title: "";
+    in-out property <int> create_dialog_subject_index: 0;
+
+    callback create_dialog_confirmed();
+    callback create_dialog_cancelled();
+
+    // --- Toast Notification ---
+    in property <string> toast_message: "";
+    in-out property <bool> show_toast: false;
+
+    // === SHELL PRINCIPAL ===
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+
+        // === SIDEBAR REPLIABLE ===
+        if !root.sidebar_collapsed : Rectangle {
+            width: 264px;
+            background: root.t.sidebar_bg;
+
+            // Bordure droite 1px
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                height: 100%;
+                background: root.t.border;
+            }
+
+            VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+
+                // En-tête "Cahier" + thème + masquer sidebar
+                HorizontalLayout {
+                    height: 30px;
+                    padding-left: 6px;
+                    padding-right: 2px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Rectangle {
+                            width: 20px;
+                            height: 20px;
+                            y: 5px;
+                            border-radius: 5px;
+                            background: root.t.primary;
+                            Text {
+                                text: "C";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: root.t.primary_text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: "Cahier";
+                            font-size: 14.5px;
+                            font-weight: 700;
+                            color: root.t.text;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 2px;
+                        NotionIconBtn {
+                            icon: root.dark_mode ? "☀" : "☾";
+                            theme: root.t;
+                            clicked => {
+                                root.dark_mode = !root.dark_mode;
+                                root.toggle_theme_requested();
+                            }
+                        }
+                        NotionIconBtn {
+                            icon: "«";
+                            theme: root.t;
+                            clicked => { root.sidebar_collapsed = true; }
+                        }
+                    }
+                }
+
+                // Champ recherche FTS5
+                LineEdit {
+                    text <=> root.search_query;
+                    placeholder-text: "Rechercher dans vos cours...";
+                    font-size: 12.5px;
+                    edited(val) => { root.search_changed(val); }
+                }
+
+                // Résultats recherche FTS5 déroulants
+                if root.search_hits.length > 0 : Rectangle {
+                    background: root.t.surface;
+                    border-width: 1px;
+                    border-color: root.t.border_strong;
+                    border-radius: 7px;
+                    height: Math.min(200px, root.search_hits.length * 52px + 10px);
+                    clip: true;
+
+                    sv-search := ScrollView {
+                        height: 100%;
+                        VerticalLayout {
+                            width: sv-search.visible-width;
+                            padding: 4px;
+                            spacing: 2px;
+                            alignment: start;
+
+                            for hit in root.search_hits : Rectangle {
+                                border-radius: 5px;
+                                background: hit-ta.has-hover ? root.t.hover : transparent;
+                                min-height: 46px;
+
+                                hit-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open_search_hit(hit.id); }
+                                }
+
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text {
+                                            text: hit.title;
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                            color: root.t.text;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: hit.subject;
+                                            font-size: 11px;
+                                            color: root.t.text_muted;
+                                        }
+                                    }
+                                    if hit.snippet != "" : Text {
+                                        text: hit.snippet;
+                                        font-size: 11.5px;
+                                        color: root.t.text_muted;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Actions rapides
+                VerticalLayout {
+                    spacing: 2px;
+                    padding-top: 2px;
+                    padding-bottom: 4px;
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 5px;
+                        background: nav1.has-hover ? root.t.hover : transparent;
+                        nav1 := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.new_note_requested(); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Text { text: "+"; font-size: 14px; font-weight: 600; color: root.t.text_muted; vertical-alignment: center; }
+                            Text { text: "Nouvelle page"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 5px;
+                        background: nav2.has-hover ? root.t.hover : transparent;
+                        nav2 := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.prompt_tab = 0;
+                                root.show_prompt_modal = true;
+                                root.open_prompt_modal(0);
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Text { text: "✦"; font-size: 12px; color: root.t.accent; vertical-alignment: center; }
+                            Text { text: "Prompt Gemini"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 5px;
+                        background: nav3.has-hover ? root.t.hover : transparent;
+                        nav3 := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.prompt_tab = 1;
+                                root.show_prompt_modal = true;
+                                root.open_prompt_modal(1);
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Text { text: "⇄"; font-size: 13px; color: root.t.text_muted; vertical-alignment: center; }
+                            Text { text: "Convertir PDF / DOCX"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 5px;
+                        background: nav4.has-hover ? root.t.hover : transparent;
+                        nav4 := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.revision_mode = 0;
+                                root.show_revisions_modal = true;
+                                root.open_revisions_requested();
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            alignment: space-between;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "◫"; font-size: 13px; color: root.t.text_muted; vertical-alignment: center; }
+                                Text { text: "Révisions"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                y: 6px;
+                                height: 18px;
+                                min-width: 22px;
+                                border-radius: 9px;
+                                background: root.t.hover;
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    Text {
+                                        text: root.revisions_count;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: root.t.text_muted;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Séparateur
+                Rectangle {
+                    height: 1px;
+                    background: root.t.border;
+                }
+
+                // En-tête Matières
+                HorizontalLayout {
+                    height: 26px;
+                    padding-left: 6px;
+                    padding-right: 2px;
+                    alignment: space-between;
+
+                    Text {
+                        text: "Matières";
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        color: root.t.text_muted;
+                        vertical-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 2px;
+                        NotionIconBtn {
+                            icon: "↻";
+                            size: 22px;
+                            theme: root.t;
+                            clicked => { root.reindex_requested(); }
+                        }
+                        NotionIconBtn {
+                            icon: "+";
+                            size: 22px;
+                            theme: root.t;
+                            clicked => { root.new_subject_requested(); }
+                        }
+                    }
+                }
+
+                // Arborescence plate groupée via sidebar_entries
+                sv-tree := ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        width: sv-tree.visible-width;
+                        spacing: 2px;
+                        alignment: start;
+
+                        for entry in root.sidebar_entries : Rectangle {
+                            height: entry.is_subject ? 28px : 29px;
+                            border-radius: 5px;
+                            background: !entry.is_subject && entry.active
+                                ? root.t.active
+                                : (entry-ta.has-hover ? root.t.hover : transparent);
+
+                            entry-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if (entry.is_subject) {
+                                        root.toggle_subject_collapsed(entry.subject);
+                                    } else {
+                                        root.open_note_requested(entry.note_id);
+                                    }
+                                }
+                            }
+
+                            if entry.is_subject : HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 4px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: entry.collapsed ? "▸" : "▾";
+                                        font-size: 11px;
+                                        color: root.t.text_faint;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: entry.subject;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        color: root.t.text_muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                NotionIconBtn {
+                                    icon: "+";
+                                    size: 20px;
+                                    y: 4px;
+                                    theme: root.t;
+                                    clicked => { root.new_note_in_subject(entry.subject); }
+                                }
+                            }
+
+                            if !entry.is_subject : HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 8px;
+                                spacing: 8px;
+
+                                // Pastille couleur selon kind: cours / fiche / exercices / autre
+                                Rectangle {
+                                    width: 7px;
+                                    height: 7px;
+                                    y: 11px;
+                                    border-radius: 3.5px;
+                                    background: entry.kind == "cours"
+                                        ? root.t.accent
+                                        : (entry.kind == "fiche"
+                                            ? root.t.success
+                                            : (entry.kind == "exercices" ? root.t.orange : root.t.text_faint));
+                                }
+
+                                Text {
+                                    text: entry.title == "" ? "Sans titre" : entry.title;
+                                    font-size: 13px;
+                                    font-weight: entry.active ? 600 : 400;
+                                    color: entry.active ? root.t.text : root.t.text_muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // === ZONE PRINCIPALE ===
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            // --- TOPBAR ---
+            Rectangle {
+                height: 46px;
+                background: root.t.bg;
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: root.t.border;
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    alignment: space-between;
+
+                    // Gauche: bouton réouvrir sidebar + fil d'Ariane
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+
+                        if root.sidebar_collapsed : NotionIconBtn {
+                            icon: "☰";
+                            y: 10px;
+                            theme: root.t;
+                            clicked => { root.sidebar_collapsed = false; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: root.current_subject;
+                                font-size: 13px;
+                                color: root.t.text_muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "/";
+                                font-size: 13px;
+                                color: root.t.text_faint;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.current_title == "" ? "Sans titre" : root.current_title;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: root.t.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // Droite: save_status + Exporter + Prompt Gemini + Supprimer
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        if root.save_status != "" : Text {
+                            text: root.save_status;
+                            font-size: 12px;
+                            color: root.t.text_faint;
+                            vertical-alignment: center;
+                        }
+
+                        if root.has_current_note : NotionBtn {
+                            y: 9px;
+                            label: "Exporter ▾";
+                            compact: true;
+                            variant: "outline";
+                            theme: root.t;
+                            clicked => { root.show_export_menu = !root.show_export_menu; }
+                        }
+
+                        NotionBtn {
+                            y: 9px;
+                            label: "Prompt Gemini";
+                            compact: true;
+                            variant: "subtle";
+                            theme: root.t;
+                            clicked => {
+                                root.prompt_tab = 0;
+                                root.show_prompt_modal = true;
+                                root.open_prompt_modal(0);
+                            }
+                        }
+
+                        if root.has_current_note : NotionIconBtn {
+                            y: 10px;
+                            icon: "🗑";
+                            danger: true;
+                            theme: root.t;
+                            clicked => { root.delete_note_requested(); }
+                        }
+                    }
+                }
+            }
+
+            // --- CONTENU PRINCIPAL : ÉTAT VIDE OU PAGE NOTION ---
+            if !root.has_current_note : Rectangle {
+                vertical-stretch: 1;
+                background: root.t.bg;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 14px;
+
+                    Text {
+                        text: "Aucune page ouverte";
+                        font-size: 22px;
+                        font-weight: 700;
+                        color: root.t.text;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Créez une page de cours, ou convertissez un PDF / DOCX en Markdown via Gemini.";
+                        font-size: 13.5px;
+                        color: root.t.text_muted;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        padding-top: 6px;
+
+                        NotionBtn {
+                            label: "Nouvelle page";
+                            variant: "primary";
+                            theme: root.t;
+                            clicked => { root.new_note_requested(); }
+                        }
+                        NotionBtn {
+                            label: "Convertir un PDF / DOCX";
+                            variant: "outline";
+                            theme: root.t;
+                            clicked => {
+                                root.prompt_tab = 1;
+                                root.show_prompt_modal = true;
+                                root.open_prompt_modal(1);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.has_current_note : Rectangle {
+                vertical-stretch: 1;
+                background: root.t.bg;
+
+                VerticalLayout {
+                    padding-left: 48px;
+                    padding-right: 48px;
+                    padding-top: 24px;
+                    padding-bottom: 18px;
+                    spacing: 12px;
+
+                    // Grand titre LineEdit
+                    LineEdit {
+                        text <=> root.note_title;
+                        placeholder-text: "Sans titre";
+                        font-size: 24px;
+                        edited(val) => { root.note_title_edited(val); }
+                    }
+
+                    // Propriétés façon Notion (Matière, Type, Tags)
+                    Rectangle {
+                        border-radius: 6px;
+                        background: root.t.surface_subtle;
+                        border-width: 1px;
+                        border-color: root.t.border;
+
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text {
+                                    width: 78px;
+                                    text: "Matière";
+                                    font-size: 12.5px;
+                                    font-weight: 500;
+                                    color: root.t.text_muted;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    width: 220px;
+                                    model: root.subject_options;
+                                    current-index <=> root.note_subject_index;
+                                    selected(val) => { root.note_subject_changed(val); }
+                                }
+                                Text {
+                                    width: 50px;
+                                    text: "Type";
+                                    font-size: 12.5px;
+                                    font-weight: 500;
+                                    color: root.t.text_muted;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    width: 190px;
+                                    model: root.kind_options;
+                                    current-index <=> root.note_kind_index;
+                                    selected(val) => { root.note_kind_changed(val); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text {
+                                    width: 78px;
+                                    text: "Tags";
+                                    font-size: 12.5px;
+                                    font-weight: 500;
+                                    color: root.t.text_muted;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    text <=> root.note_tags;
+                                    placeholder-text: "Ajouter des tags séparés par des virgules...";
+                                    font-size: 12.5px;
+                                    edited(val) => { root.note_tags_edited(val); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Barre d'outils formatage + Symboles + Schéma + Correction + Expliquer
+                    Rectangle {
+                        height: 38px;
+                        border-radius: 6px;
+                        background: root.t.surface_subtle;
+                        border-width: 1px;
+                        border-color: root.t.border;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+
+                                NotionBtn { y: 6px; label: "H2"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("h2"); } }
+                                NotionBtn { y: 6px; label: "Gras"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("bold"); } }
+                                NotionBtn { y: 6px; label: "Code"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("code"); } }
+                                NotionBtn { y: 6px; label: "LaTeX"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("math-inline"); } }
+
+                                Rectangle { y: 9px; width: 1px; height: 20px; background: root.t.border_strong; }
+
+                                NotionBtn {
+                                    y: 6px;
+                                    label: "Ω Symboles";
+                                    compact: true;
+                                    variant: "subtle";
+                                    active: root.show_symbols_panel;
+                                    theme: root.t;
+                                    clicked => {
+                                        root.show_symbols_panel = !root.show_symbols_panel;
+                                        if (root.show_symbols_panel) {
+                                            root.open_symbols_requested();
+                                        }
+                                    }
+                                }
+                                NotionBtn {
+                                    y: 6px;
+                                    label: "Schéma";
+                                    compact: true;
+                                    variant: "subtle";
+                                    theme: root.t;
+                                    clicked => {
+                                        root.show_drawing_modal = true;
+                                        root.open_drawing_requested();
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+
+                                ComboBox {
+                                    width: 72px;
+                                    y: 3px;
+                                    model: root.grammar_lang_options;
+                                    current-index <=> root.grammar_lang_index;
+                                    selected(val) => { root.grammar_lang_changed(val); }
+                                }
+                                NotionBtn {
+                                    y: 6px;
+                                    label: "Corriger";
+                                    compact: true;
+                                    variant: "outline";
+                                    active: root.show_grammar_panel;
+                                    theme: root.t;
+                                    clicked => {
+                                        root.show_grammar_panel = true;
+                                        root.check_grammar_requested();
+                                    }
+                                }
+                                NotionBtn {
+                                    y: 6px;
+                                    label: "Expliquer sélection";
+                                    compact: true;
+                                    variant: "subtle";
+                                    theme: root.t;
+                                    clicked => { root.explain_selection_requested(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 1. PALETTE SYMBOLES INTÉGRÉE
+                    if root.show_symbols_panel : Rectangle {
+                        border-radius: 8px;
+                        background: root.t.surface_subtle;
+                        border-width: 1px;
+                        border-color: root.t.border_strong;
+
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 8px;
+
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    TabPill { label: "Logique"; active: root.symbols_category_index == 0; theme: root.t; clicked => { root.symbols_category_index = 0; root.symbols_category_changed(0); } }
+                                    TabPill { label: "Ensembles"; active: root.symbols_category_index == 1; theme: root.t; clicked => { root.symbols_category_index = 1; root.symbols_category_changed(1); } }
+                                    TabPill { label: "Maths"; active: root.symbols_category_index == 2; theme: root.t; clicked => { root.symbols_category_index = 2; root.symbols_category_changed(2); } }
+                                    TabPill { label: "Grec"; active: root.symbols_category_index == 3; theme: root.t; clicked => { root.symbols_category_index = 3; root.symbols_category_changed(3); } }
+                                    TabPill { label: "Informatique"; active: root.symbols_category_index == 4; theme: root.t; clicked => { root.symbols_category_index = 4; root.symbols_category_changed(4); } }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    LineEdit {
+                                        width: 170px;
+                                        text <=> root.symbols_search;
+                                        placeholder-text: "Filtrer symbole...";
+                                        font-size: 12px;
+                                        edited(val) => { root.symbols_search_changed(val); }
+                                    }
+                                    NotionBtn {
+                                        y: 1px;
+                                        label: root.symbols_latex_mode ? "Mode : LaTeX" : "Mode : Unicode";
+                                        compact: true;
+                                        variant: "outline";
+                                        active: root.symbols_latex_mode;
+                                        theme: root.t;
+                                        clicked => { root.symbols_latex_mode = !root.symbols_latex_mode; }
+                                    }
+                                    NotionIconBtn {
+                                        y: 1px;
+                                        icon: "✕";
+                                        theme: root.t;
+                                        clicked => { root.show_symbols_panel = false; }
+                                    }
+                                }
+                            }
+
+                            sv-sym := ScrollView {
+                                height: 124px;
+                                sym-grid := Rectangle {
+                                    width: sv-sym.visible-width;
+                                    private property <int> cols: Math.max(1, Math.floor(self.width / 82px));
+                                    height: Math.max(48px, Math.ceil(root.symbols_list.length / self.cols) * 46px);
+
+                                    for item[idx] in root.symbols_list : Rectangle {
+                                        x: Math.mod(idx, sym-grid.cols) * 82px;
+                                        y: Math.floor(idx / sym-grid.cols) * 46px;
+                                        width: 76px;
+                                        height: 40px;
+                                        border-radius: 6px;
+                                        border-width: 1px;
+                                        border-color: sym-ta.has-hover ? root.t.accent : root.t.border;
+                                        background: sym-ta.has-hover ? root.t.accent_soft : root.t.surface;
+
+                                        sym-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.insert_symbol_requested(item); }
+                                        }
+
+                                        VerticalLayout {
+                                            padding: 3px;
+                                            alignment: center;
+                                            Text {
+                                                text: item.sym;
+                                                font-size: 14px;
+                                                font-weight: 600;
+                                                color: root.t.text;
+                                                horizontal-alignment: center;
+                                            }
+                                            Text {
+                                                text: root.symbols_latex_mode ? item.latex : item.name;
+                                                font-size: 9.5px;
+                                                color: root.t.text_muted;
+                                                horizontal-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. PANNEAU CORRECTION GRAMMATICALE INTÉGRÉ
+                    if root.show_grammar_panel : Rectangle {
+                        border-radius: 8px;
+                        background: root.t.surface_subtle;
+                        border-width: 1px;
+                        border-color: root.t.border_strong;
+
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: root.grammar_summary;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    color: root.t.text;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    if root.grammar_suggestions.length > 0 : NotionBtn {
+                                        label: "Tout corriger";
+                                        compact: true;
+                                        variant: "primary";
+                                        theme: root.t;
+                                        clicked => { root.grammar_apply_all_requested(); }
+                                    }
+                                    NotionIconBtn {
+                                        icon: "✕";
+                                        theme: root.t;
+                                        clicked => { root.show_grammar_panel = false; }
+                                    }
+                                }
+                            }
+
+                            if root.grammar_suggestions.length > 0 : sv-grammar := ScrollView {
+                                height: Math.min(150px, root.grammar_suggestions.length * 58px);
+                                VerticalLayout {
+                                    width: sv-grammar.visible-width;
+                                    spacing: 6px;
+                                    alignment: start;
+
+                                    for sug in root.grammar_suggestions : Rectangle {
+                                        border-radius: 6px;
+                                        background: root.t.surface;
+                                        border-width: 1px;
+                                        border-color: root.t.border;
+
+                                        HorizontalLayout {
+                                            padding: 8px;
+                                            spacing: 10px;
+                                            alignment: space-between;
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 2px;
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    Text {
+                                                        text: sug.original;
+                                                        font-size: 12.5px;
+                                                        font-weight: 600;
+                                                        color: root.t.danger;
+                                                    }
+                                                    Text {
+                                                        text: "→";
+                                                        font-size: 12.5px;
+                                                        color: root.t.text_faint;
+                                                    }
+                                                    Text {
+                                                        text: sug.primary_replacement;
+                                                        font-size: 12.5px;
+                                                        font-weight: 600;
+                                                        color: root.t.success;
+                                                    }
+                                                }
+                                                Text {
+                                                    text: sug.message;
+                                                    font-size: 11.5px;
+                                                    color: root.t.text_muted;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            NotionBtn {
+                                                y: 4px;
+                                                label: "Appliquer";
+                                                compact: true;
+                                                variant: "outline";
+                                                theme: root.t;
+                                                clicked => { root.grammar_apply_one_requested(sug.index); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Éditeur Markdown principal
+                    TextEdit {
+                        vertical-stretch: 1;
+                        text <=> root.note_content;
+                        placeholder-text: "Commencez à écrire votre cours en Markdown...";
+                        font-size: 14px;
+                        wrap: word-wrap;
+                        edited(val) => { root.note_content_edited(val); }
+                    }
+                }
+            }
+        }
+    }
+
+    // === OVERLAY MENU EXPORTER (TOPBAR) ===
+    if root.show_export_menu : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        TouchArea {
+            clicked => { root.show_export_menu = false; }
+        }
+
+        Rectangle {
+            x: parent.width - 245px;
+            y: 44px;
+            width: 195px;
+            background: root.t.surface;
+            border-width: 1px;
+            border-color: root.t.border_strong;
+            border-radius: 8px;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: #00000028;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 5px;
+                spacing: 2px;
+
+                for fmt in [
+                    { id: "pdf", label: "PDF (.pdf)" },
+                    { id: "docx", label: "Word (.docx)" },
+                    { id: "html", label: "Page Web (.html)" },
+                    { id: "md", label: "Markdown (.md)" },
+                    { id: "txt", label: "Texte brut (.txt)" },
+                ] : Rectangle {
+                    height: 30px;
+                    border-radius: 5px;
+                    background: exp-ta.has-hover ? root.t.hover : transparent;
+                    exp-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show_export_menu = false;
+                            root.export_requested(fmt.id);
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        Text {
+                            text: fmt.label;
+                            font-size: 13px;
+                            color: root.t.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // === 3. TIROIR / MODALE PROMPT GEMINI ===
+    if root.show_prompt_modal : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000055;
+
+        TouchArea {
+            clicked => { root.show_prompt_modal = false; }
+        }
+
+        // Tiroir ancré à droite style Notion
+        Rectangle {
+            x: parent.width - 540px;
+            y: 0px;
+            width: 540px;
+            height: 100%;
+            background: root.t.surface;
+            border-width: 1px;
+            border-color: root.t.border;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000038;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                // Header
+                HorizontalLayout {
+                    alignment: space-between;
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: "Prompts pour Gemini";
+                            font-size: 17px;
+                            font-weight: 700;
+                            color: root.t.text;
+                        }
+                        Text {
+                            text: "Préparez un prompt structuré à copier ou importez une réponse";
+                            font-size: 12px;
+                            color: root.t.text_muted;
+                        }
+                    }
+                    NotionIconBtn {
+                        icon: "✕";
+                        theme: root.t;
+                        clicked => { root.show_prompt_modal = false; }
+                    }
+                }
+
+                // Onglets 0 / 1 / 2
+                Rectangle {
+                    height: 36px;
+                    border-radius: 7px;
+                    background: root.t.surface_subtle;
+                    border-width: 1px;
+                    border-color: root.t.border;
+
+                    HorizontalLayout {
+                        padding: 4px;
+                        spacing: 4px;
+                        TabPill { horizontal-stretch: 1; label: "Sur mes cours"; active: root.prompt_tab == 0; theme: root.t; clicked => { root.prompt_tab = 0; } }
+                        TabPill { horizontal-stretch: 1; label: "Convertir PDF / DOCX"; active: root.prompt_tab == 1; theme: root.t; clicked => { root.prompt_tab = 1; } }
+                        TabPill { horizontal-stretch: 1; label: "Importer réponse"; active: root.prompt_tab == 2; theme: root.t; clicked => { root.prompt_tab = 2; } }
+                    }
+                }
+
+                // TAB 0 : SUR MES COURS
+                if root.prompt_tab == 0 : sv-tab0 := ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        width: sv-tab0.visible-width;
+                        spacing: 10px;
+                        alignment: start;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text { text: "1. Choisir un ou plusieurs cours"; font-size: 12.5px; font-weight: 600; color: root.t.text; }
+                            Text { text: @tr("{} sélectionné(s)", root.picker_selected_count); font-size: 12px; color: root.t.text_muted; }
+                        }
+
+                        if root.excerpt_label != "" : Rectangle {
+                            border-radius: 6px;
+                            background: root.t.accent_soft;
+                            HorizontalLayout {
+                                padding: 8px;
+                                alignment: space-between;
+                                Text { text: root.excerpt_label; font-size: 12px; color: root.t.accent; vertical-alignment: center; }
+                                NotionBtn { label: "Retirer"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.clear_excerpt_requested(); } }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.picker_filter;
+                                placeholder-text: "Filtrer les cours...";
+                                font-size: 12.5px;
+                                edited(val) => { root.picker_filter_changed(val); }
+                            }
+                            NotionBtn { label: "Cours ouvert"; compact: true; variant: "outline"; theme: root.t; clicked => { root.picker_select_current(); } }
+                            NotionBtn { label: "Aucun"; compact: true; variant: "outline"; theme: root.t; clicked => { root.picker_clear(); } }
+                        }
+
+                        Rectangle {
+                            height: 120px;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            background: root.t.bg;
+
+                            sv-picker := ScrollView {
+                                VerticalLayout {
+                                    width: sv-picker.visible-width;
+                                    padding: 6px;
+                                    spacing: 4px;
+                                    alignment: start;
+                                    for pnote in root.picker_notes : HorizontalLayout {
+                                        spacing: 8px;
+                                        CheckBox {
+                                            text: pnote.title + " (" + pnote.subject + ")";
+                                            checked: pnote.selected;
+                                            toggled => { root.picker_toggle_note(pnote.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text { text: "2. Que demander à Gemini ?"; font-size: 12.5px; font-weight: 600; color: root.t.text; }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                CheckBox { text: "Structurer"; checked <=> root.action_structure; }
+                                CheckBox { text: "Fiche résumé"; checked <=> root.action_summary; }
+                                CheckBox { text: "Expliquer"; checked <=> root.action_explain; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                CheckBox { text: "Flashcards"; checked <=> root.action_flashcards; }
+                                CheckBox { text: "QCM"; checked <=> root.action_qcm; }
+                                CheckBox { text: "Question"; checked <=> root.action_question; }
+                            }
+                        }
+
+                        LineEdit {
+                            text <=> root.ai_question;
+                            placeholder-text: "Question ou précision (optionnel)...";
+                            font-size: 12.5px;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ComboBox {
+                                width: 140px;
+                                model: root.ai_detail_options;
+                                current-index <=> root.ai_detail_index;
+                            }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.ai_level;
+                                placeholder-text: "Niveau (ex: BUT / Licence)";
+                                font-size: 12.5px;
+                            }
+                        }
+
+                        CheckBox {
+                            text: "Répondre uniquement à partir des cours sélectionnés";
+                            checked <=> root.ai_strict_only;
+                        }
+
+                        NotionBtn {
+                            label: "Générer le prompt";
+                            variant: "primary";
+                            theme: root.t;
+                            clicked => { root.generate_prompt_requested(); }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text { text: "Prompt généré"; font-size: 12.5px; font-weight: 600; color: root.t.text; }
+                            Text { text: root.prompt_stats; font-size: 11.5px; color: root.t.text_muted; }
+                        }
+
+                        TextEdit {
+                            height: 140px;
+                            text <=> root.generated_prompt;
+                            placeholder-text: "Le prompt complet avec vos cours apparaîtra ici...";
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        NotionBtn {
+                            label: "Copier le prompt";
+                            variant: "outline";
+                            theme: root.t;
+                            clicked => { root.copy_text_requested(root.generated_prompt); }
+                        }
+                    }
+                }
+
+                // TAB 1 : CONVERTIR PDF / DOCX
+                if root.prompt_tab == 1 : sv-tab1 := ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        width: sv-tab1.visible-width;
+                        spacing: 10px;
+                        alignment: start;
+
+                        Text {
+                            text: "Joignez votre PDF / DOCX dans Gemini Web, puis collez ce prompt de conversion :";
+                            font-size: 12.5px;
+                            color: root.t.text_muted;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            TabPill {
+                                label: "Fidélité complète";
+                                active: root.convert_fidelity_index == 0;
+                                theme: root.t;
+                                clicked => {
+                                    root.convert_fidelity_index = 0;
+                                    root.convert_options_changed();
+                                }
+                            }
+                            TabPill {
+                                label: "Nettoyage léger";
+                                active: root.convert_fidelity_index == 1;
+                                theme: root.t;
+                                clicked => {
+                                    root.convert_fidelity_index = 1;
+                                    root.convert_options_changed();
+                                }
+                            }
+                        }
+
+                        LineEdit {
+                            text <=> root.convert_extra;
+                            placeholder-text: "Consigne supplémentaire (optionnel)...";
+                            font-size: 12.5px;
+                            edited(val) => { root.convert_options_changed(); }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text { text: "Prompt de conversion"; font-size: 12.5px; font-weight: 600; color: root.t.text; }
+                            Text { text: root.convert_stats; font-size: 11.5px; color: root.t.text_muted; }
+                        }
+
+                        TextEdit {
+                            height: 150px;
+                            text <=> root.convert_prompt_output;
+                            read-only: true;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        NotionBtn {
+                            label: "Copier le prompt de conversion";
+                            variant: "primary";
+                            theme: root.t;
+                            clicked => { root.copy_text_requested(root.convert_prompt_output); }
+                        }
+
+                        Rectangle { height: 1px; background: root.t.border; }
+
+                        Text { text: "Créer directement la page depuis la réponse collée"; font-size: 12.5px; font-weight: 600; color: root.t.text; }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.convert_note_title;
+                                placeholder-text: "Titre du cours...";
+                                font-size: 12.5px;
+                            }
+                            ComboBox {
+                                width: 170px;
+                                model: root.subject_options;
+                                current-index <=> root.convert_note_subject_index;
+                            }
+                        }
+
+                        TextEdit {
+                            height: 130px;
+                            text <=> root.convert_note_content;
+                            placeholder-text: "Collez ici le Markdown généré par Gemini...";
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        NotionBtn {
+                            label: "Enregistrer comme page";
+                            variant: "outline";
+                            theme: root.t;
+                            clicked => { root.save_converted_note_requested(); }
+                        }
+                    }
+                }
+
+                // TAB 2 : IMPORTER RÉPONSE
+                if root.prompt_tab == 2 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 10px;
+
+                    Text {
+                        text: "Collez ici une réponse Gemini (fiche Markdown ou JSON Flashcards / QCM) :";
+                        font-size: 12.5px;
+                        color: root.t.text_muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            text <=> root.import_title;
+                            placeholder-text: "Titre (fiche ou deck)...";
+                            font-size: 12.5px;
+                        }
+                        ComboBox {
+                            width: 170px;
+                            model: root.subject_options;
+                            current-index <=> root.import_subject_index;
+                        }
+                    }
+
+                    TextEdit {
+                        vertical-stretch: 1;
+                        text <=> root.import_raw;
+                        placeholder-text: "Collez la réponse complète ici...";
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        NotionBtn {
+                            label: "Importer Flashcards / QCM";
+                            variant: "primary";
+                            theme: root.t;
+                            clicked => { root.import_revision_requested(); }
+                        }
+                        NotionBtn {
+                            label: "Enregistrer comme fiche";
+                            variant: "outline";
+                            theme: root.t;
+                            clicked => { root.import_note_requested(); }
+                        }
+                        NotionBtn {
+                            label: "Insérer dans la page";
+                            variant: "outline";
+                            theme: root.t;
+                            clicked => { root.import_insert_requested(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // === 4. MODALE DESSINER UN SCHÉMA ===
+    if root.show_drawing_modal : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000060;
+
+        TouchArea {
+            clicked => { root.show_drawing_modal = false; }
+        }
+
+        Rectangle {
+            width: 920px;
+            height: 640px;
+            background: root.t.surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: root.t.border_strong;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000040;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                // Header
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: root.drawing_editing_existing ? "Modifier le schéma" : "Dessiner un schéma";
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: root.t.text;
+                        vertical-alignment: center;
+                    }
+                    NotionIconBtn {
+                        icon: "✕";
+                        theme: root.t;
+                        clicked => { root.show_drawing_modal = false; }
+                    }
+                }
+
+                // Barre d'outils dessin
+                Rectangle {
+                    border-radius: 7px;
+                    background: root.t.surface_subtle;
+                    border-width: 1px;
+                    border-color: root.t.border;
+
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 8px;
+
+                        // Ligne outils + historique
+                        HorizontalLayout {
+                            alignment: space-between;
+                            HorizontalLayout {
+                                spacing: 4px;
+                                for tool_item in [
+                                    { id: "pen", label: "Crayon" },
+                                    { id: "select", label: "Sélection" },
+                                    { id: "arrow", label: "Flèche" },
+                                    { id: "line", label: "Ligne" },
+                                    { id: "rect", label: "Rect" },
+                                    { id: "ellipse", label: "Cercle" },
+                                    { id: "eraser", label: "Gomme" },
+                                ] : NotionBtn {
+                                    label: tool_item.label;
+                                    compact: true;
+                                    variant: "subtle";
+                                    active: root.draw_tool == tool_item.id;
+                                    theme: root.t;
+                                    clicked => {
+                                        root.draw_tool = tool_item.id;
+                                        root.draw_tool_changed(tool_item.id);
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                NotionBtn { label: "Annuler"; compact: true; variant: "outline"; theme: root.t; clicked => { root.draw_undo_requested(); } }
+                                NotionBtn { label: "Rétablir"; compact: true; variant: "outline"; theme: root.t; clicked => { root.draw_redo_requested(); } }
+                                NotionBtn { label: "Effacer"; compact: true; variant: "outline"; theme: root.t; clicked => { root.draw_clear_requested(); } }
+                            }
+                        }
+
+                        // Ligne couleurs + épaisseur + grille
+                        HorizontalLayout {
+                            spacing: 14px;
+                            alignment: start;
+
+                            // 6 pastilles couleurs
+                            HorizontalLayout {
+                                spacing: 6px;
+                                y: 3px;
+                                for swatch in [
+                                    { hex: "#2f2f2f", col: #2f2f2f },
+                                    { hex: "#787774", col: #787774 },
+                                    { hex: "#2383e2", col: #2383e2 },
+                                    { hex: "#eb5757", col: #eb5757 },
+                                    { hex: "#0f7b6c", col: #0f7b6c },
+                                    { hex: "#d9730d", col: #d9730d },
+                                ] : Rectangle {
+                                    width: 20px;
+                                    height: 20px;
+                                    border-radius: 10px;
+                                    background: swatch.col;
+                                    border-width: root.draw_color == swatch.hex ? 2.5px : 1px;
+                                    border-color: root.draw_color == swatch.hex ? root.t.accent : root.t.border_strong;
+
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.draw_color = swatch.hex;
+                                            root.draw_color_changed(swatch.hex);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Slider épaisseur 1..24
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "Trait :"; font-size: 12px; color: root.t.text_muted; vertical-alignment: center; }
+                                Slider {
+                                    width: 140px;
+                                    minimum: 1;
+                                    maximum: 24;
+                                    step: 1;
+                                    value <=> root.draw_width;
+                                    changed(val) => { root.draw_width_changed(val); }
+                                }
+                                Text {
+                                    width: 34px;
+                                    text: @tr("{}px", Math.round(root.draw_width));
+                                    font-size: 12px;
+                                    color: root.t.text;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            CheckBox {
+                                text: "Grille";
+                                checked <=> root.draw_grid;
+                                toggled => { root.draw_grid_changed(root.draw_grid); }
+                            }
+                        }
+                    }
+                }
+
+                // Zone Canvas blanche 860x460
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: root.t.surface_subtle;
+                    border-radius: 6px;
+
+                    Rectangle {
+                        width: 860px;
+                        height: 440px;
+                        background: #ffffff;
+                        border-width: 1px;
+                        border-color: root.t.border_strong;
+                        border-radius: 4px;
+                        clip: true;
+
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.drawing_image;
+                            image-fit: fill;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: crosshair;
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                    root.draw_pointer_down(self.mouse-x / 1px, self.mouse-y / 1px);
+                                } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                                    root.draw_pointer_up(self.mouse-x / 1px, self.mouse-y / 1px);
+                                }
+                            }
+                            moved => {
+                                if (self.pressed) {
+                                    root.draw_pointer_move(self.mouse-x / 1px, self.mouse-y / 1px);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pied de modale dessin
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        text <=> root.draw_caption;
+                        placeholder-text: "Légende du schéma (ex: Arbre binaire, Architecture réseau...)";
+                        font-size: 12.5px;
+                    }
+                    if root.drawing_editing_existing : NotionBtn {
+                        label: "Supprimer";
+                        variant: "danger";
+                        theme: root.t;
+                        clicked => { root.draw_delete_requested(); }
+                    }
+                    NotionBtn {
+                        label: "Fermer";
+                        variant: "outline";
+                        theme: root.t;
+                        clicked => { root.show_drawing_modal = false; }
+                    }
+                    NotionBtn {
+                        label: root.drawing_editing_existing ? "Mettre à jour" : "Insérer";
+                        variant: "primary";
+                        theme: root.t;
+                        clicked => { root.draw_insert_requested(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // === 5. MODALE RÉVISIONS (LISTE DECKS / FLASHCARDS / QCM) ===
+    if root.show_revisions_modal : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000060;
+
+        TouchArea {
+            clicked => { root.show_revisions_modal = false; }
+        }
+
+        Rectangle {
+            width: 680px;
+            height: 520px;
+            background: root.t.surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: root.t.border_strong;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000040;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                // Header
+                HorizontalLayout {
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        if root.revision_mode != 0 : NotionBtn {
+                            label: "← Paquets";
+                            compact: true;
+                            variant: "subtle";
+                            theme: root.t;
+                            clicked => {
+                                root.revision_mode = 0;
+                                root.revision_back_to_list();
+                            }
+                        }
+                        Text {
+                            text: root.revision_mode == 0 ? "Révisions" : root.revision_deck_title;
+                            font-size: 17px;
+                            font-weight: 700;
+                            color: root.t.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                    NotionIconBtn {
+                        icon: "✕";
+                        theme: root.t;
+                        clicked => { root.show_revisions_modal = false; }
+                    }
+                }
+
+                // MODE 0 : LISTE DES DECKS
+                if root.revision_mode == 0 : sv-decks := ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        width: sv-decks.visible-width;
+                        spacing: 8px;
+                        alignment: start;
+
+                        if root.decks.length == 0 : Rectangle {
+                            height: 140px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 6px;
+                                Text {
+                                    text: "Aucun paquet de révision";
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    color: root.t.text;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: "Générez des Flashcards ou un QCM via Prompt Gemini puis importez la réponse.";
+                                    font-size: 12.5px;
+                                    color: root.t.text_muted;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+
+                        for deck in root.decks : Rectangle {
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            background: root.t.surface_subtle;
+
+                            HorizontalLayout {
+                                padding: 12px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    spacing: 3px;
+                                    Text {
+                                        text: deck.title;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        color: root.t.text;
+                                    }
+                                    Text {
+                                        text: @tr("{} · {} · {} élément(s)", deck.subject, deck.deck_type, deck.count);
+                                        font-size: 12px;
+                                        color: root.t.text_muted;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    y: 4px;
+                                    NotionBtn {
+                                        label: "Réviser";
+                                        compact: true;
+                                        variant: "primary";
+                                        theme: root.t;
+                                        clicked => { root.start_deck_requested(deck.id); }
+                                    }
+                                    NotionIconBtn {
+                                        icon: "🗑";
+                                        danger: true;
+                                        theme: root.t;
+                                        clicked => { root.delete_deck_requested(deck.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // MODE 1 : FLASHCARDS
+                if root.revision_mode == 1 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 14px;
+
+                    if !root.revision_finished : VerticalLayout {
+                        vertical-stretch: 1;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: @tr("Carte {} / {}", root.revision_current_index + 1, root.revision_total_count);
+                                font-size: 12.5px;
+                                color: root.t.text_muted;
+                            }
+                            Text {
+                                text: root.flashcard_flipped ? "Verso (Réponse)" : "Recto (Cliquez pour retourner)";
+                                font-size: 12px;
+                                color: root.t.accent;
+                            }
+                        }
+
+                        // Carte interactive (clic pour retourner)
+                        Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: root.flashcard_flipped ? root.t.accent : root.t.border_strong;
+                            background: root.flashcard_flipped ? root.t.accent_soft : root.t.surface_subtle;
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.flashcard_flipped = !root.flashcard_flipped; }
+                            }
+
+                            VerticalLayout {
+                                padding: 24px;
+                                alignment: center;
+                                Text {
+                                    text: root.flashcard_flipped ? root.flashcard_back : root.flashcard_front;
+                                    font-size: 16px;
+                                    font-weight: 500;
+                                    color: root.t.text;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 12px;
+                            NotionBtn {
+                                label: "À revoir";
+                                variant: "outline";
+                                theme: root.t;
+                                clicked => { root.flashcard_answer_requested(false); }
+                            }
+                            NotionBtn {
+                                label: "Je sais";
+                                variant: "primary";
+                                theme: root.t;
+                                clicked => { root.flashcard_answer_requested(true); }
+                            }
+                        }
+                    }
+
+                    if root.revision_finished : VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        spacing: 12px;
+
+                        Text {
+                            text: "Session terminée !";
+                            font-size: 20px;
+                            font-weight: 700;
+                            color: root.t.text;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: @tr("Score : {} / {}", root.revision_score, root.revision_total_count);
+                            font-size: 15px;
+                            color: root.t.success;
+                            horizontal-alignment: center;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 10px;
+                            NotionBtn { label: "Recommencer"; variant: "primary"; theme: root.t; clicked => { root.revision_restart_requested(); } }
+                            NotionBtn { label: "Liste des paquets"; variant: "outline"; theme: root.t; clicked => { root.revision_mode = 0; root.revision_back_to_list(); } }
+                        }
+                    }
+                }
+
+                // MODE 2 : QCM
+                if root.revision_mode == 2 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 12px;
+
+                    if !root.revision_finished : VerticalLayout {
+                        vertical-stretch: 1;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: @tr("Question {} / {}", root.revision_current_index + 1, root.revision_total_count);
+                                font-size: 12.5px;
+                                color: root.t.text_muted;
+                            }
+                            Text {
+                                text: @tr("Score : {}", root.revision_score);
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                color: root.t.accent;
+                            }
+                        }
+
+                        Text {
+                            text: root.qcm_question;
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: root.t.text;
+                            wrap: word-wrap;
+                        }
+
+                        // 4 choix A / B / C / D
+                        VerticalLayout {
+                            spacing: 6px;
+                            for opt in [
+                                { idx: 0, prefix: "A", label: root.qcm_choice_a },
+                                { idx: 1, prefix: "B", label: root.qcm_choice_b },
+                                { idx: 2, prefix: "C", label: root.qcm_choice_c },
+                                { idx: 3, prefix: "D", label: root.qcm_choice_d },
+                            ] : Rectangle {
+                                min-height: 38px;
+                                border-radius: 7px;
+                                border-width: 1px;
+                                border-color: root.qcm_selected_choice >= 0
+                                    ? (opt.idx == root.qcm_correct_choice
+                                        ? root.t.success
+                                        : (opt.idx == root.qcm_selected_choice ? root.t.danger : root.t.border))
+                                    : (qcm-ta.has-hover ? root.t.accent : root.t.border_strong);
+                                background: root.qcm_selected_choice >= 0
+                                    ? (opt.idx == root.qcm_correct_choice
+                                        ? root.t.success_soft
+                                        : (opt.idx == root.qcm_selected_choice ? root.t.danger_soft : root.t.surface_subtle))
+                                    : (qcm-ta.has-hover ? root.t.hover : root.t.surface_subtle);
+
+                                qcm-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (root.qcm_selected_choice < 0) {
+                                            root.qcm_select_choice(opt.idx);
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    padding: 9px;
+                                    spacing: 10px;
+                                    Text {
+                                        text: opt.prefix + ".";
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        color: root.t.text_muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: opt.label;
+                                        font-size: 13px;
+                                        color: root.t.text;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.qcm_selected_choice >= 0 && root.qcm_explanation != "" : Rectangle {
+                            border-radius: 6px;
+                            background: root.t.surface_subtle;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            HorizontalLayout {
+                                padding: 10px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.qcm_explanation;
+                                    font-size: 12.5px;
+                                    color: root.t.text_muted;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        Rectangle { vertical-stretch: 1; }
+
+                        if root.qcm_selected_choice >= 0 : HorizontalLayout {
+                            alignment: end;
+                            NotionBtn {
+                                label: "Suivant →";
+                                variant: "primary";
+                                theme: root.t;
+                                clicked => { root.qcm_next_requested(); }
+                            }
+                        }
+                    }
+
+                    if root.revision_finished : VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        spacing: 12px;
+
+                        Text {
+                            text: "QCM terminé !";
+                            font-size: 20px;
+                            font-weight: 700;
+                            color: root.t.text;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: @tr("Score final : {} / {}", root.revision_score, root.revision_total_count);
+                            font-size: 16px;
+                            font-weight: 600;
+                            color: root.t.success;
+                            horizontal-alignment: center;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 10px;
+                            NotionBtn { label: "Recommencer"; variant: "primary"; theme: root.t; clicked => { root.revision_restart_requested(); } }
+                            NotionBtn { label: "Liste des paquets"; variant: "outline"; theme: root.t; clicked => { root.revision_mode = 0; root.revision_back_to_list(); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // === 6. MODALE SIMPLE CRÉATION PAGE / MATIÈRE ===
+    if root.show_create_dialog : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000055;
+
+        TouchArea {
+            clicked => {
+                root.show_create_dialog = false;
+                root.create_dialog_cancelled();
+            }
+        }
+
+        Rectangle {
+            width: 420px;
+            height: root.create_dialog_mode == 0 ? 220px : 175px;
+            background: root.t.surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: root.t.border_strong;
+            drop-shadow-blur: 20px;
+            drop-shadow-color: #00000038;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                Text {
+                    text: root.create_dialog_mode == 0 ? "Nouvelle page" : "Nouvelle matière";
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: root.t.text;
+                }
+
+                LineEdit {
+                    text <=> root.create_dialog_title;
+                    placeholder-text: root.create_dialog_mode == 0 ? "Titre de la page..." : "Nom de la matière (ex: Algorithmique)...";
+                    font-size: 13.5px;
+                    accepted(val) => {
+                        root.show_create_dialog = false;
+                        root.create_dialog_confirmed();
+                    }
+                }
+
+                if root.create_dialog_mode == 0 : HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: "Matière :";
+                        font-size: 13px;
+                        color: root.t.text_muted;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: root.subject_options;
+                        current-index <=> root.create_dialog_subject_index;
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    NotionBtn {
+                        label: "Annuler";
+                        variant: "outline";
+                        theme: root.t;
+                        clicked => {
+                            root.show_create_dialog = false;
+                            root.create_dialog_cancelled();
+                        }
+                    }
+                    NotionBtn {
+                        label: "Créer";
+                        variant: "primary";
+                        theme: root.t;
+                        clicked => {
+                            root.show_create_dialog = false;
+                            root.create_dialog_confirmed();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // === 7. TOAST NOTIFICATION ===
+    if root.show_toast && root.toast_message != "" : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 56px;
+        height: 36px;
+        border-radius: 8px;
+        background: root.t.primary;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000035;
+
+        TouchArea {
+            clicked => { root.show_toast = false; }
+        }
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            Text {
+                text: root.toast_message;
+                font-size: 13px;
+                font-weight: 500;
+                color: root.t.primary_text;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

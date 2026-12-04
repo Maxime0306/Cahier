@@ -1,0 +1,65 @@
+{
+  "python": {
+    "startup_reindex_ms": 145.473,
+    "search_mean_ms": 0.377,
+    "search_p95_ms": 0.459,
+    "crud_50_notes_ms": 155.73,
+    "prompt_100x10_ms": 1.581,
+    "export_all_ms": 64.514,
+    "peak_rss_mb": 106.18
+  },
+  "rust": {
+    "startup_reindex_ms": 14.523,
+    "search_mean_ms": 0.224,
+    "search_p95_ms": 0.261,
+    "crud_50_notes_ms": 48.721,
+    "prompt_100x10_ms": 0.327,
+    "export_all_ms": 0.84,
+    "peak_rss_mb": 8.496
+  },
+  "footprint_mb": {
+    "python_venv_app": 138.01,
+    "rust_slint_binary": 42.22,
+    "rust_core_bench_binary": 6.49
+  },
+  "python_sample": {
+    "engine": "Python (FastAPI + SQLite + fpdf2 + python-docx)",
+    "indexed_notes": 200,
+    "startup_reindex_ms": 137.5173669985088,
+    "search_mean_ms": 0.37475770001037745,
+    "search_p95_ms": 0.4072190022270661,
+    "search_total_hits": 2000,
+    "crud_50_notes_ms": 155.72967900152435,
+    "prompt_100x10_ms": 1.5805030016053934,
+    "prompt_chars": 4866,
+    "export_all_ms": 70.23357800062513,
+    "export_sizes": {
+      "pdf": 28117,
+      "docx": 37374,
+      "html": 2301,
+      "md": 351,
+      "txt": 368
+    },
+    "peak_rss_mb": 106.109375
+  },
+  "rust_sample": {
+    "crud_50_notes_ms": 50.924157,
+    "engine": "Rust + Slint (cahier_core)",
+    "export_all_ms": 0.839611,
+    "export_sizes": {
+      "docx": 2961,
+      "html": 2301,
+      "md": 351,
+      "pdf": 1703,
+      "txt": 368
+    },
+    "indexed_notes": 200,
+    "peak_rss_mb": 8.50390625,
+    "prompt_100x10_ms": 0.34288599999999997,
+    "prompt_chars": 4866,
+    "search_mean_ms": 0.22093590000000002,
+    "search_p95_ms": 0.250563,
+    "search_total_hits": 2000,
+    "startup_reindex_ms": 13.745704
+  }
+}

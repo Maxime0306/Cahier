@@ -1,0 +1,1066 @@
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use regex::Regex;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Deserializer, Serialize};
+use uuid::Uuid;
+
+use crate::models::{
+    AppSettings, DeckType, NoteCreate, NoteDetail, NoteKind, NoteMeta, NoteUpdate, RevisionDeck,
+    SearchResult, SubjectSummary,
+};
+
+fn sanitize_invalid_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"[<>:"/\\|?*\x00-\x1f]"#).expect("valid sanitize regex"))
+}
+
+fn whitespace_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\s+").expect("valid whitespace regex"))
+}
+
+fn slug_sep_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"[^a-zA-Z0-9_-]+").expect("valid slug regex"))
+}
+
+fn excerpt_code_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?s)```.*?```").expect("valid excerpt code regex"))
+}
+
+fn excerpt_md_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"[#*_>`~\-\[\]()]").expect("valid excerpt md regex"))
+}
+
+fn word_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\w+").expect("valid word regex"))
+}
+
+fn asset_filename_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp|svg)$").expect("valid asset regex")
+    })
+}
+
+/// Retourne l'horodatage UTC courant au format ISO-8601 sans microsecondes (`+00:00`).
+pub fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, false)
+}
+
+/// Nettoie un segment de chemin (nom de matière, etc.) contre le path traversal et les caractères interdits.
+pub fn sanitize_segment(name: &str, fallback: &str) -> String {
+    let trimmed = name.trim();
+    let replaced = sanitize_invalid_re().replace_all(trimmed, "-");
+    let collapsed = whitespace_re().replace_all(&replaced, " ");
+    let cleaned = collapsed.trim_matches(|c| c == ' ' || c == '.');
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return fallback.to_string();
+    }
+    cleaned.chars().take(80).collect()
+}
+
+/// Normalise les caractères accentués/diacritiques vers l'ASCII pour la génération de noms de fichiers.
+fn strip_diacritics_ascii(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        // Ignorer les diacritiques combinants Unicode (U+0300..U+036F)
+        if ('\u{0300}'..='\u{036F}').contains(&ch) {
+            continue;
+        }
+        let mapped = match ch {
+            'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' => Some('A'),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => Some('a'),
+            'Ç' | 'Ć' | 'Ĉ' | 'Ċ' | 'Č' => Some('C'),
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => Some('c'),
+            'Ď' | 'Đ' => Some('D'),
+            'ď' | 'đ' => Some('d'),
+            'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' => Some('E'),
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => Some('e'),
+            'Ĝ' | 'Ğ' | 'Ġ' | 'Ģ' => Some('G'),
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => Some('g'),
+            'Ĥ' | 'Ħ' => Some('H'),
+            'ĥ' | 'ħ' => Some('h'),
+            'Ì' | 'Í' | 'Î' | 'Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ' => Some('I'),
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => Some('i'),
+            'Ĵ' => Some('J'),
+            'ĵ' => Some('j'),
+            'Ķ' => Some('K'),
+            'ķ' => Some('k'),
+            'Ĺ' | 'Ļ' | 'Ľ' | 'Ŀ' | 'Ł' => Some('L'),
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => Some('l'),
+            'Ñ' | 'Ń' | 'Ņ' | 'Ň' => Some('N'),
+            'ñ' | 'ń' | 'ņ' | 'ň' => Some('n'),
+            'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ō' | 'Ŏ' | 'Ő' => Some('O'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ō' | 'ŏ' | 'ő' => Some('o'),
+            'Ŕ' | 'Ŗ' | 'Ř' => Some('R'),
+            'ŕ' | 'ŗ' | 'ř' => Some('r'),
+            'Ś' | 'Ŝ' | 'Ş' | 'Š' => Some('S'),
+            'ś' | 'ŝ' | 'ş' | 'š' => Some('s'),
+            'Ţ' | 'Ť' | 'Ŧ' => Some('T'),
+            'ţ' | 'ť' | 'ŧ' => Some('t'),
+            'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' => Some('U'),
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => Some('u'),
+            'Ŵ' => Some('W'),
+            'ŵ' => Some('w'),
+            'Ý' | 'Ŷ' | 'Ÿ' => Some('Y'),
+            'ý' | 'ÿ' | 'ŷ' => Some('y'),
+            'Ź' | 'Ż' | 'Ž' => Some('Z'),
+            'ź' | 'ż' | 'ž' => Some('z'),
+            _ if ch.is_ascii() => Some(ch),
+            _ => None,
+        };
+        if let Some(c) = mapped {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Transforme un titre de note en nom de fichier sûr sans accents (`slug`).
+pub fn slugify_filename(title: &str) -> String {
+    let ascii = strip_diacritics_ascii(title);
+    let slug = slug_sep_re()
+        .replace_all(&ascii, "-")
+        .trim_matches('-')
+        .to_lowercase();
+    let truncated: String = slug.chars().take(80).collect();
+    if truncated.is_empty() {
+        "note".to_string()
+    } else {
+        truncated
+    }
+}
+
+/// Génère un court extrait textuel nettoyé du Markdown.
+pub fn make_excerpt(content: &str, max_len: usize) -> String {
+    let without_code = excerpt_code_re().replace_all(content, " ");
+    let without_md = excerpt_md_re().replace_all(&without_code, " ");
+    let collapsed = whitespace_re().replace_all(&without_md, " ");
+    let trimmed = collapsed.trim();
+    if max_len == 0 {
+        return String::new();
+    }
+    if trimmed.chars().count() <= max_len {
+        return trimmed.to_string();
+    }
+    let prefix: String = trimmed.chars().take(max_len.saturating_sub(1)).collect();
+    format!("{}…", prefix.trim_end())
+}
+
+fn deserialize_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<serde_yaml::Value>::deserialize(deserializer)?;
+    Ok(match val {
+        None | Some(serde_yaml::Value::Null) => None,
+        Some(serde_yaml::Value::String(s)) => Some(s),
+        Some(serde_yaml::Value::Number(n)) => Some(n.to_string()),
+        Some(serde_yaml::Value::Bool(b)) => Some(b.to_string()),
+        Some(_) => None,
+    })
+}
+
+fn deserialize_tags<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<serde_yaml::Value>::deserialize(deserializer)?;
+    let tags = match val {
+        Some(serde_yaml::Value::String(s)) => s
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect(),
+        Some(serde_yaml::Value::Sequence(seq)) => seq
+            .into_iter()
+            .filter_map(|item| match item {
+                serde_yaml::Value::String(s) => Some(s),
+                serde_yaml::Value::Number(n) => Some(n.to_string()),
+                serde_yaml::Value::Bool(b) => Some(b.to_string()),
+                _ => None,
+            })
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(tags)
+}
+
+/// Représentation désérialisée du frontmatter YAML d'un fichier `.md`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoteFrontmatter {
+    #[serde(deserialize_with = "deserialize_opt_string")]
+    pub title: Option<String>,
+    #[serde(deserialize_with = "deserialize_opt_string")]
+    pub subject: Option<String>,
+    #[serde(deserialize_with = "deserialize_tags")]
+    pub tags: Vec<String>,
+    #[serde(deserialize_with = "deserialize_opt_string")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "deserialize_opt_string")]
+    pub created_at: Option<String>,
+    #[serde(deserialize_with = "deserialize_opt_string")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct NoteFrontmatterDump<'a> {
+    title: &'a str,
+    subject: &'a str,
+    tags: &'a [String],
+    kind: &'a str,
+    created_at: &'a str,
+    updated_at: &'a str,
+}
+
+/// Extrait le frontmatter YAML (`--- ... ---`) et le corps Markdown d'une note.
+pub fn parse_markdown_file(raw: &str) -> (NoteFrontmatter, String) {
+    let after_opening = raw
+        .strip_prefix("---\r\n")
+        .or_else(|| raw.strip_prefix("---\n"));
+
+    if let Some(rest) = after_opening {
+        let mut offset = 0usize;
+        for line in rest.split_inclusive('\n') {
+            let trimmed_line = line.trim_end_matches(['\r', '\n']);
+            if trimmed_line.starts_with("---") && trimmed_line[3..].trim().is_empty() {
+                let meta_raw = &rest[..offset];
+                let body = rest[offset + line.len()..].trim_start_matches(['\r', '\n']);
+                let meta = serde_yaml::from_str::<NoteFrontmatter>(meta_raw).unwrap_or_default();
+                return (meta, body.to_string());
+            }
+            offset += line.len();
+        }
+    }
+
+    (NoteFrontmatter::default(), raw.to_string())
+}
+
+/// Sérialise les métadonnées YAML et le corps Markdown au format compatible avec Python.
+pub fn dump_markdown_file(
+    title: &str,
+    subject: &str,
+    tags: &[String],
+    kind: NoteKind,
+    created_at: &str,
+    updated_at: &str,
+    content: &str,
+) -> Result<String, String> {
+    let meta = NoteFrontmatterDump {
+        title,
+        subject,
+        tags,
+        kind: kind.as_str(),
+        created_at,
+        updated_at,
+    };
+    let yaml_raw = serde_yaml::to_string(&meta)
+        .map_err(|e| format!("Erreur sérialisation YAML : {e}"))?;
+    let yaml_clean = yaml_raw
+        .trim()
+        .strip_prefix("---")
+        .map(str::trim)
+        .unwrap_or(yaml_raw.trim());
+    let body = if content.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", content.trim_end())
+    };
+    Ok(format!("---\n{yaml_clean}\n---\n\n{body}"))
+}
+
+fn capitalize_stem(stem: &str) -> String {
+    let spaced = stem.replace('-', " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => {
+            let up: String = first.to_uppercase().collect();
+            let rest: String = chars.as_str().to_lowercase();
+            format!("{up}{rest}")
+        }
+    }
+}
+
+fn file_mtime_iso(path: &Path) -> String {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(|st| {
+            DateTime::<Utc>::from(st).to_rfc3339_opts(SecondsFormat::Secs, false)
+        })
+        .unwrap_or_else(|_| now_iso())
+}
+
+fn is_single_normal_component(segment: &str) -> bool {
+    if segment.is_empty()
+        || segment == "."
+        || segment == ".."
+        || segment.contains('/')
+        || segment.contains('\\')
+        || segment.contains('\0')
+        || segment.contains("..")
+    {
+        return false;
+    }
+    let mut comps = Path::new(segment).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+fn collect_nested_md_files(dir: &Path, notes_root: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Impossible de lire le dossier {:?} : {e}", dir))?;
+    let mut sub_entries: Vec<PathBuf> = entries
+        .filter_map(|res| res.ok().map(|e| e.path()))
+        .collect();
+    sub_entries.sort();
+
+    for path in sub_entries {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            collect_nested_md_files(&path, notes_root, out)?;
+        } else if path.is_file()
+            && path.extension().and_then(|e| e.to_str()) == Some("md")
+            && path.parent() != Some(notes_root)
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Gestionnaire de persistance locale (Markdown + SQLite FTS5 + Assets PNG + settings.json).
+#[derive(Debug, Clone)]
+pub struct Storage {
+    pub data_dir: PathBuf,
+    pub notes_dir: PathBuf,
+    pub assets_dir: PathBuf,
+    pub settings_path: PathBuf,
+    pub db_path: PathBuf,
+}
+
+impl Storage {
+    /// Initialise le stockage sur `data_dir`, crée les sous-dossiers, initialise SQLite et réindexe.
+    pub fn new(data_dir: PathBuf) -> Result<Self, String> {
+        let notes_dir = data_dir.join("notes");
+        let assets_dir = data_dir.join("assets");
+        let settings_path = data_dir.join("settings.json");
+        let db_path = data_dir.join("index.db");
+
+        fs::create_dir_all(&notes_dir)
+            .map_err(|e| format!("Impossible de créer notes_dir : {e}"))?;
+        fs::create_dir_all(&assets_dir)
+            .map_err(|e| format!("Impossible de créer assets_dir : {e}"))?;
+
+        let storage = Self {
+            data_dir,
+            notes_dir,
+            assets_dir,
+            settings_path,
+            db_path,
+        };
+        storage.init_db()?;
+        storage.reindex_all()?;
+        Ok(storage)
+    }
+
+    fn connect(&self) -> Result<Connection, String> {
+        let conn = Connection::open(&self.db_path)
+            .map_err(|e| format!("Erreur ouverture SQLite {:?} : {e}", self.db_path))?;
+        conn.busy_timeout(Duration::from_secs(5))
+            .map_err(|e| format!("Erreur configuration busy_timeout SQLite : {e}"))?;
+        Ok(conn)
+    }
+
+    fn init_db(&self) -> Result<(), String> {
+        let conn = self.connect()?;
+        conn.execute_batch(
+            "
+            CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+                note_id UNINDEXED,
+                title,
+                subject,
+                tags,
+                content,
+                kind UNINDEXED,
+                updated_at UNINDEXED,
+                tokenize='unicode61 remove_diacritics 2'
+            );
+            CREATE TABLE IF NOT EXISTS revision_decks (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                deck_type TEXT NOT NULL,
+                source_note_ids TEXT NOT NULL,
+                items_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            ",
+        )
+        .map_err(|e| format!("Erreur initialisation schéma SQLite : {e}"))?;
+        Ok(())
+    }
+
+    fn note_path_from_id(&self, note_id: &str) -> Result<PathBuf, String> {
+        if note_id.starts_with('/') || note_id.ends_with('/') || note_id.contains('\\') || note_id.contains('\0') {
+            return Err("Identifiant de note invalide.".to_string());
+        }
+        let parts: Vec<&str> = note_id.split('/').collect();
+        if parts.len() != 2
+            || !is_single_normal_component(parts[0])
+            || !is_single_normal_component(parts[1])
+        {
+            return Err("Identifiant de note invalide.".to_string());
+        }
+
+        let base = fs::canonicalize(&self.notes_dir)
+            .map_err(|e| format!("Impossible de résoudre notes_dir : {e}"))?;
+
+        let subject_dir = base.join(parts[0]);
+        if subject_dir.exists() {
+            let resolved_subject = fs::canonicalize(&subject_dir)
+                .map_err(|_| "Chemin de note hors du dossier autorisé.".to_string())?;
+            if !resolved_subject.starts_with(&base) {
+                return Err("Chemin de note hors du dossier autorisé.".to_string());
+            }
+        }
+
+        let candidate = subject_dir.join(format!("{}.md", parts[1]));
+        if candidate.exists() {
+            let resolved_candidate = fs::canonicalize(&candidate)
+                .map_err(|_| "Chemin de note hors du dossier autorisé.".to_string())?;
+            if !resolved_candidate.starts_with(&base) {
+                return Err("Chemin de note hors du dossier autorisé.".to_string());
+            }
+        }
+
+        Ok(self.notes_dir.join(parts[0]).join(format!("{}.md", parts[1])))
+    }
+
+    fn read_note_from_path(&self, path: &Path) -> Result<NoteDetail, String> {
+        let rel = path
+            .strip_prefix(&self.notes_dir)
+            .map_err(|e| format!("Chemin de note invalide {:?} : {e}", path))?;
+        let subject_folder = rel
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Général")
+            .to_string();
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("Nom de fichier invalide {:?}", path))?;
+        let note_id = format!("{subject_folder}/{stem}");
+
+        let raw = fs::read_to_string(path)
+            .map_err(|e| format!("Impossible de lire la note {:?} : {e}", path))?;
+        let (meta, content) = parse_markdown_file(&raw);
+        let stat_iso = file_mtime_iso(path);
+
+        let title = meta
+            .title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| capitalize_stem(stem));
+        let subject = meta
+            .subject
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(subject_folder);
+        let kind = meta
+            .kind
+            .as_deref()
+            .map(NoteKind::from_str_lossy)
+            .unwrap_or(NoteKind::Cours);
+        let created_at = meta
+            .created_at
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| stat_iso.clone());
+        let updated_at = meta
+            .updated_at
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(stat_iso);
+
+        Ok(NoteDetail {
+            id: note_id,
+            title,
+            subject,
+            tags: meta.tags,
+            kind,
+            created_at,
+            updated_at,
+            excerpt: make_excerpt(&content, 140),
+            content,
+        })
+    }
+
+    fn index_note(&self, note: &NoteDetail) -> Result<(), String> {
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Erreur transaction SQLite : {e}"))?;
+        tx.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![note.id])
+            .map_err(|e| format!("Erreur suppression index FTS5 : {e}"))?;
+        tx.execute(
+            "INSERT INTO notes_fts (note_id, title, subject, tags, content, kind, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                note.id,
+                note.title,
+                note.subject,
+                note.tags.join(" "),
+                note.content,
+                note.kind.as_str(),
+                note.updated_at,
+            ],
+        )
+        .map_err(|e| format!("Erreur insertion index FTS5 : {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Erreur validation transaction FTS5 : {e}"))?;
+        Ok(())
+    }
+
+    fn remove_from_index(&self, note_id: &str) -> Result<(), String> {
+        let conn = self.connect()?;
+        conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![note_id])
+            .map_err(|e| format!("Erreur suppression index FTS5 : {e}"))?;
+        Ok(())
+    }
+
+    /// Réindexe l'ensemble des fichiers `.md` présents dans `notes/` dans SQLite FTS5.
+    pub fn reindex_all(&self) -> Result<usize, String> {
+        let mut files = Vec::new();
+        collect_nested_md_files(&self.notes_dir, &self.notes_dir, &mut files)?;
+
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Erreur transaction SQLite : {e}"))?;
+        tx.execute("DELETE FROM notes_fts", [])
+            .map_err(|e| format!("Erreur vidage notes_fts : {e}"))?;
+
+        let mut count = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO notes_fts (note_id, title, subject, tags, content, kind, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(|e| format!("Erreur préparation insertion FTS5 : {e}"))?;
+
+            for md_file in files {
+                let note = self.read_note_from_path(&md_file)?;
+                stmt.execute(params![
+                    note.id,
+                    note.title,
+                    note.subject,
+                    note.tags.join(" "),
+                    note.content,
+                    note.kind.as_str(),
+                    note.updated_at,
+                ])
+                .map_err(|e| format!("Erreur indexation note {} : {e}", note.id))?;
+                count += 1;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| format!("Erreur commit réindexation : {e}"))?;
+        Ok(count)
+    }
+
+    // --- Matières ---
+
+    /// Liste les matières (sous-dossiers de `notes/`) avec le nombre de notes `.md`.
+    pub fn list_subjects(&self) -> Result<Vec<SubjectSummary>, String> {
+        let entries = fs::read_dir(&self.notes_dir)
+            .map_err(|e| format!("Impossible de lister les matières : {e}"))?;
+
+        let mut summaries = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let note_count = fs::read_dir(&path)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter(|f| {
+                            let fp = f.path();
+                            fp.is_file() && fp.extension().and_then(|e| e.to_str()) == Some("md")
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            summaries.push(SubjectSummary {
+                name: name.to_string(),
+                note_count,
+            });
+        }
+
+        summaries.sort_by_key(|a| a.name.to_lowercase());
+        Ok(summaries)
+    }
+
+    /// Crée (ou ouvre si existant) un dossier de matière sécurisé.
+    pub fn create_subject(&self, name: &str) -> Result<SubjectSummary, String> {
+        let safe_name = sanitize_segment(name, "Nouvelle-matiere");
+        let folder = self.notes_dir.join(&safe_name);
+        fs::create_dir_all(&folder)
+            .map_err(|e| format!("Impossible de créer la matière '{safe_name}' : {e}"))?;
+
+        let note_count = fs::read_dir(&folder)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|f| {
+                        let fp = f.path();
+                        fp.is_file() && fp.extension().and_then(|e| e.to_str()) == Some("md")
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+
+        Ok(SubjectSummary {
+            name: safe_name,
+            note_count,
+        })
+    }
+
+    // --- Notes ---
+
+    /// Liste les métadonnées des notes (optionnellement filtrées par matière), triées par date décroissante.
+    pub fn list_notes(&self, subject: Option<&str>) -> Result<Vec<NoteMeta>, String> {
+        let mut files = Vec::new();
+        if let Some(subj) = subject {
+            let safe_subject = sanitize_segment(subj, "sans-titre");
+            let target_dir = self.notes_dir.join(&safe_subject);
+            if !target_dir.exists() {
+                return Ok(Vec::new());
+            }
+            let entries = fs::read_dir(&target_dir)
+                .map_err(|e| format!("Impossible de lire le dossier {:?} : {e}", target_dir))?;
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("md") {
+                    files.push(p);
+                }
+            }
+            files.sort();
+        } else {
+            collect_nested_md_files(&self.notes_dir, &self.notes_dir, &mut files)?;
+        }
+
+        let mut notes = Vec::with_capacity(files.len());
+        for md_file in files {
+            let detail = self.read_note_from_path(&md_file)?;
+            notes.push(detail.to_meta());
+        }
+        notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Ok(notes)
+    }
+
+    /// Récupère une note par son identifiant (`Matière/slug`).
+    pub fn get_note(&self, note_id: &str) -> Result<Option<NoteDetail>, String> {
+        let path = self.note_path_from_id(note_id)?;
+        if !path.exists() {
+            return Ok(None);
+        }
+        self.read_note_from_path(&path).map(Some)
+    }
+
+    /// Crée une nouvelle note `.md` sur disque et l'indexe dans SQLite FTS5.
+    pub fn create_note(&self, payload: &NoteCreate) -> Result<NoteDetail, String> {
+        let title_trimmed = payload.title.trim();
+        if title_trimmed.is_empty() {
+            return Err("Le titre de la note ne peut pas être vide.".to_string());
+        }
+
+        let safe_subject = sanitize_segment(&payload.subject, "Général");
+        let subject_dir = self.notes_dir.join(&safe_subject);
+        fs::create_dir_all(&subject_dir)
+            .map_err(|e| format!("Impossible de créer le dossier matière : {e}"))?;
+
+        let base_slug = slugify_filename(title_trimmed);
+        let mut slug = base_slug.clone();
+        let mut counter = 2usize;
+        while subject_dir.join(format!("{slug}.md")).exists() {
+            slug = format!("{base_slug}-{counter}");
+            counter += 1;
+        }
+
+        let clean_tags: Vec<String> = payload
+            .tags
+            .iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let ts = now_iso();
+        let serialized = dump_markdown_file(
+            title_trimmed,
+            &safe_subject,
+            &clean_tags,
+            payload.kind,
+            &ts,
+            &ts,
+            &payload.content,
+        )?;
+
+        let path = subject_dir.join(format!("{slug}.md"));
+        fs::write(&path, serialized)
+            .map_err(|e| format!("Impossible d'écrire la note {:?} : {e}", path))?;
+
+        let note = self.read_note_from_path(&path)?;
+        self.index_note(&note)?;
+        Ok(note)
+    }
+
+    /// Met à jour une note existante (gère le déplacement éventuel vers une autre matière).
+    pub fn update_note(&self, note_id: &str, payload: &NoteUpdate) -> Result<Option<NoteDetail>, String> {
+        let old_path = self.note_path_from_id(note_id)?;
+        if !old_path.exists() {
+            return Ok(None);
+        }
+        let existing = self.read_note_from_path(&old_path)?;
+
+        let new_title = match &payload.title {
+            Some(t) => {
+                let trimmed = t.trim();
+                if trimmed.is_empty() {
+                    return Err("Le titre de la note ne peut pas être vide.".to_string());
+                }
+                trimmed.to_string()
+            }
+            None => existing.title.clone(),
+        };
+        let new_subject = match &payload.subject {
+            Some(s) => sanitize_segment(s, &existing.subject),
+            None => existing.subject.clone(),
+        };
+        let new_content = payload
+            .content
+            .clone()
+            .unwrap_or_else(|| existing.content.clone());
+        let new_tags = match &payload.tags {
+            Some(tags) => tags
+                .iter()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect(),
+            None => existing.tags.clone(),
+        };
+        let new_kind = payload.kind.unwrap_or(existing.kind);
+
+        let ts = now_iso();
+        let serialized = dump_markdown_file(
+            &new_title,
+            &new_subject,
+            &new_tags,
+            new_kind,
+            &existing.created_at,
+            &ts,
+            &new_content,
+        )?;
+
+        let target_dir = self.notes_dir.join(&new_subject);
+        fs::create_dir_all(&target_dir)
+            .map_err(|e| format!("Impossible de créer le dossier cible : {e}"))?;
+
+        let new_path = if new_subject != existing.subject {
+            let old_stem = old_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("note");
+            let mut slug = old_stem.to_string();
+            let mut counter = 2usize;
+            while target_dir.join(format!("{slug}.md")).exists() {
+                slug = format!("{old_stem}-{counter}");
+                counter += 1;
+            }
+            let target = target_dir.join(format!("{slug}.md"));
+            fs::write(&target, serialized)
+                .map_err(|e| format!("Impossible d'écrire la note déplacée : {e}"))?;
+            fs::remove_file(&old_path)
+                .map_err(|e| format!("Impossible de supprimer l'ancienne note : {e}"))?;
+            self.remove_from_index(note_id)?;
+            target
+        } else {
+            fs::write(&old_path, serialized)
+                .map_err(|e| format!("Impossible de mettre à jour la note : {e}"))?;
+            old_path
+        };
+
+        let updated = self.read_note_from_path(&new_path)?;
+        self.index_note(&updated)?;
+        Ok(Some(updated))
+    }
+
+    /// Supprime une note du disque et de l'index FTS5.
+    pub fn delete_note(&self, note_id: &str) -> Result<bool, String> {
+        let path = self.note_path_from_id(note_id)?;
+        if !path.exists() {
+            return Ok(false);
+        }
+        fs::remove_file(&path)
+            .map_err(|e| format!("Impossible de supprimer la note {:?} : {e}", path))?;
+        self.remove_from_index(note_id)?;
+        Ok(true)
+    }
+
+    /// Recherche plein texte insensible aux accents via SQLite FTS5 (`bm25` + `snippet`).
+    pub fn search_notes(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>, String> {
+        let tokens: Vec<String> = word_re()
+            .find_iter(query)
+            .map(|m| format!("\"{}\"*", m.as_str()))
+            .collect();
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fts_query = tokens.join(" ");
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT
+                    note_id,
+                    title,
+                    subject,
+                    tags,
+                    kind,
+                    updated_at,
+                    snippet(notes_fts, 4, '<mark>', '</mark>', '…', 18) AS snippet
+                 FROM notes_fts
+                 WHERE notes_fts MATCH ?1
+                 ORDER BY bm25(notes_fts)
+                 LIMIT ?2",
+            )
+            .map_err(|e| format!("Erreur préparation recherche FTS5 : {e}"))?;
+
+        let rows = stmt
+            .query_map(params![fts_query, limit as i64], |row| {
+                let tags_raw: String = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+                let kind_raw: String = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+                let snippet: String = row.get::<_, Option<String>>(6)?.unwrap_or_default();
+                Ok(SearchResult {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    subject: row.get(2)?,
+                    tags: tags_raw.split_whitespace().map(str::to_string).collect(),
+                    kind: NoteKind::from_str_lossy(&kind_raw),
+                    updated_at: row.get(5)?,
+                    snippet,
+                })
+            })
+            .map_err(|e| format!("Erreur exécution recherche FTS5 : {e}"))?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row.map_err(|e| format!("Erreur lecture ligne FTS5 : {e}"))?);
+        }
+        Ok(results)
+    }
+
+    // --- Decks de révision (Flashcards & QCM) ---
+
+    /// Sauvegarde un deck de révision (flashcards ou QCM) dans SQLite.
+    pub fn save_deck(
+        &self,
+        title: &str,
+        subject: &str,
+        deck_type: DeckType,
+        source_note_ids: &[String],
+        items: &[serde_json::Value],
+    ) -> Result<RevisionDeck, String> {
+        let hex = Uuid::new_v4().simple().to_string();
+        let deck_id = hex[..12].to_string();
+        let created_at = now_iso();
+        let safe_subject = sanitize_segment(subject, "Général");
+        let final_title = if title.trim().is_empty() {
+            format!("Révision {safe_subject}")
+        } else {
+            title.trim().to_string()
+        };
+
+        let source_json = serde_json::to_string(source_note_ids)
+            .map_err(|e| format!("Erreur sérialisation source_note_ids : {e}"))?;
+        let items_json = serde_json::to_string(items)
+            .map_err(|e| format!("Erreur sérialisation items : {e}"))?;
+
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT INTO revision_decks (id, title, subject, deck_type, source_note_ids, items_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                deck_id,
+                final_title,
+                safe_subject,
+                deck_type.as_str(),
+                source_json,
+                items_json,
+                created_at,
+            ],
+        )
+        .map_err(|e| format!("Erreur insertion revision_decks : {e}"))?;
+
+        Ok(RevisionDeck {
+            id: deck_id,
+            title: final_title,
+            subject: safe_subject,
+            deck_type,
+            source_note_ids: source_note_ids.to_vec(),
+            items: items.to_vec(),
+            created_at,
+        })
+    }
+
+    /// Liste tous les decks de révision enregistrés, du plus récent au plus ancien.
+    pub fn list_decks(&self) -> Result<Vec<RevisionDeck>, String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, subject, deck_type, source_note_ids, items_json, created_at
+                 FROM revision_decks
+                 ORDER BY created_at DESC",
+            )
+            .map_err(|e| format!("Erreur lecture revision_decks : {e}"))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let title: String = row.get(1)?;
+                let subject: String = row.get(2)?;
+                let deck_type_raw: String = row.get(3)?;
+                let source_raw: String = row.get(4)?;
+                let items_raw: String = row.get(5)?;
+                let created_at: String = row.get(6)?;
+                Ok((id, title, subject, deck_type_raw, source_raw, items_raw, created_at))
+            })
+            .map_err(|e| format!("Erreur requête revision_decks : {e}"))?;
+
+        let mut decks = Vec::new();
+        for row_res in rows {
+            let (id, title, subject, deck_type_raw, source_raw, items_raw, created_at) =
+                row_res.map_err(|e| format!("Erreur lecture ligne deck : {e}"))?;
+            let deck_type = deck_type_raw
+                .parse::<DeckType>()
+                .unwrap_or(DeckType::Flashcards);
+            let source_note_ids: Vec<String> =
+                serde_json::from_str(&source_raw).unwrap_or_default();
+            let items: Vec<serde_json::Value> =
+                serde_json::from_str(&items_raw).unwrap_or_default();
+            decks.push(RevisionDeck {
+                id,
+                title,
+                subject,
+                deck_type,
+                source_note_ids,
+                items,
+                created_at,
+            });
+        }
+        Ok(decks)
+    }
+
+    /// Supprime un deck de révision par son identifiant.
+    pub fn delete_deck(&self, deck_id: &str) -> Result<bool, String> {
+        let conn = self.connect()?;
+        let affected = conn
+            .execute("DELETE FROM revision_decks WHERE id = ?1", params![deck_id])
+            .map_err(|e| format!("Erreur suppression deck : {e}"))?;
+        Ok(affected > 0)
+    }
+
+    // --- Schémas & Assets (PNG) ---
+
+    /// Sauvegarde un nouveau schéma PNG dans `assets/` et retourne le nom de fichier généré.
+    pub fn save_drawing_png(&self, png_bytes: &[u8]) -> Result<String, String> {
+        let ts = Utc::now().format("%Y%m%d-%H%M%S");
+        let hex = Uuid::new_v4().simple().to_string();
+        let filename = format!("schema-{ts}-{}.png", &hex[..6]);
+        let target = self.assets_dir.join(&filename);
+        fs::write(&target, png_bytes)
+            .map_err(|e| format!("Impossible de sauvegarder l'image {:?} : {e}", target))?;
+        Ok(filename)
+    }
+
+    /// Remplace le contenu d'un schéma existant dans `assets/`.
+    pub fn update_drawing_png(&self, filename: &str, png_bytes: &[u8]) -> Result<bool, String> {
+        let Some(path) = self.get_asset_path(filename) else {
+            return Ok(false);
+        };
+        fs::write(&path, png_bytes)
+            .map_err(|e| format!("Impossible de mettre à jour l'image {:?} : {e}", path))?;
+        Ok(true)
+    }
+
+    /// Supprime un asset existant de `assets/`.
+    pub fn delete_asset(&self, filename: &str) -> Result<bool, String> {
+        let Some(path) = self.get_asset_path(filename) else {
+            return Ok(false);
+        };
+        fs::remove_file(&path)
+            .map_err(|e| format!("Impossible de supprimer l'image {:?} : {e}", path))?;
+        Ok(true)
+    }
+
+    /// Retourne le chemin résolu d'un asset si le nom est valide et reste confiné à `assets/`.
+    pub fn get_asset_path(&self, filename: &str) -> Option<PathBuf> {
+        if filename.contains("..") || !asset_filename_re().is_match(filename) {
+            return None;
+        }
+        let base = fs::canonicalize(&self.assets_dir).ok()?;
+        let candidate = self.assets_dir.join(filename);
+        if !candidate.exists() {
+            return None;
+        }
+        let resolved = fs::canonicalize(&candidate).ok()?;
+        if !resolved.starts_with(&base) {
+            return None;
+        }
+        Some(resolved)
+    }
+
+    // --- Préférences persistantes ---
+
+    /// Charge `settings.json` (retourne les valeurs par défaut si absent ou invalide).
+    pub fn get_settings(&self) -> AppSettings {
+        let Ok(raw) = fs::read_to_string(&self.settings_path) else {
+            return AppSettings::default();
+        };
+        serde_json::from_str::<AppSettings>(&raw).unwrap_or_default()
+    }
+
+    /// Enregistre `settings.json` en JSON formaté UTF-8.
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, String> {
+        let json = serde_json::to_string_pretty(settings)
+            .map_err(|e| format!("Erreur sérialisation settings.json : {e}"))?;
+        fs::write(&self.settings_path, json)
+            .map_err(|e| format!("Impossible d'écrire settings.json : {e}"))?;
+        Ok(settings.clone())
+    }
+}
