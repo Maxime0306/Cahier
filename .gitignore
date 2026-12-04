@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/index.db
+data/index.db-journal
+data/index.db-wal
+data/index.db-shm
+.DS_Store

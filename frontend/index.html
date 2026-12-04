@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cahier — Notes de cours</title>
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <link id="hljs-theme" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/marked@14.1.2/marked.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <script defer src="/static/app.js?v=9"></script>
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- SIDEBAR FAÇON NOTION -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="workspace-brand">
+          <span class="workspace-name">Cahier</span>
+        </div>
+        <div class="sidebar-top-actions">
+          <button id="btn-theme" class="icon-btn" title="Changer de thème">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+          <button id="btn-toggle-sidebar" class="icon-btn" title="Masquer la barre latérale">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="11 17 6 12 11 7"/><polyline points="18 17 13 12 18 7"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-search">
+        <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="search-input" type="search" placeholder="Rechercher..." autocomplete="off" />
+      </div>
+      <div id="search-results" class="search-results hidden"></div>
+
+      <div class="sidebar-quick-nav">
+        <button id="btn-new-note" class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Nouvelle page</span>
+        </button>
+        <button id="btn-open-prompt-courses" class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Générer un prompt</span>
+        </button>
+        <button id="btn-open-convert" class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
+          <span>Convertir PDF / DOCX</span>
+        </button>
+        <button id="btn-open-revisions" class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 15h0M2 9.5h20"/></svg>
+          <span>Révisions</span>
+          <span id="revisions-badge" class="nav-count">0</span>
+        </button>
+      </div>
+
+      <div class="sidebar-section-header">
+        <span>Matières</span>
+        <div class="sidebar-section-actions">
+          <button id="btn-reindex" class="icon-btn tiny" title="Synchroniser les fichiers .md">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button id="btn-new-subject" class="icon-btn tiny" title="Nouvelle matière">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <nav id="subjects-tree" class="subjects-tree"></nav>
+    </aside>
+
+    <!-- ZONE PRINCIPALE (PAGE NOTION) -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-show-sidebar" class="icon-btn hidden" title="Afficher la barre latérale">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div id="breadcrumb" class="breadcrumb">
+            <span id="crumb-subject" class="crumb-muted">Cahier</span>
+            <span class="crumb-sep">/</span>
+            <span id="crumb-title" class="crumb-current">Aucune page</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <span id="save-status" class="save-status"></span>
+
+          <div id="view-switcher" class="segmented hidden">
+            <button class="seg-btn active" data-view="edit">Écrire</button>
+            <button class="seg-btn" data-view="split">Split</button>
+            <button class="seg-btn" data-view="preview">Lire</button>
+          </div>
+
+          <div id="export-wrap" class="export-wrap hidden">
+            <button id="btn-export-menu" class="btn-subtle">Exporter ▾</button>
+            <div id="export-menu" class="export-menu hidden">
+              <button class="export-item" data-export="pdf">PDF (.pdf)</button>
+              <button class="export-item" data-export="print">PDF / Imprimer (rendu LaTeX)</button>
+              <button class="export-item" data-export="docx">Word (.docx)</button>
+              <button class="export-item" data-export="html">Page Web (.html)</button>
+              <button class="export-item" data-export="md">Markdown (.md)</button>
+              <button class="export-item" data-export="txt">Texte brut (.txt)</button>
+            </div>
+          </div>
+
+          <button id="btn-topbar-prompt" class="btn-subtle">
+            Prompt Gemini
+          </button>
+
+          <button id="btn-delete-note" class="icon-btn danger hidden" title="Supprimer cette page">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- ÉTAT VIDE -->
+      <div id="empty-state" class="empty-state">
+        <div class="empty-inner">
+          <h2>Aucune page ouverte</h2>
+          <p>Créez une page de cours, ou convertissez un PDF/DOCX en Markdown via Gemini.</p>
+          <div class="empty-actions">
+            <button id="btn-empty-new-note" class="btn btn-primary">Nouvelle page</button>
+            <button id="btn-empty-convert" class="btn btn-outline">Convertir un PDF / DOCX</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- PAGE NOTION -->
+      <div id="page-scroll" class="page-scroll hidden">
+        <div id="page-container" class="page-container">
+          <input id="note-title" class="page-title" type="text" placeholder="Sans titre" />
+
+          <div class="properties-grid">
+            <div class="prop-row">
+              <span class="prop-label">Matière</span>
+              <select id="note-subject" class="prop-control"></select>
+            </div>
+            <div class="prop-row">
+              <span class="prop-label">Type</span>
+              <select id="note-kind" class="prop-control">
+                <option value="cours">Cours</option>
+                <option value="fiche">Fiche de révision</option>
+                <option value="exercices">Exercices / TD</option>
+                <option value="autre">Autre</option>
+              </select>
+            </div>
+            <div class="prop-row">
+              <span class="prop-label">Tags</span>
+              <input id="note-tags" class="prop-control prop-input" type="text" placeholder="Ajouter des tags séparés par des virgules..." />
+            </div>
+          </div>
+
+          <div class="format-bar">
+            <div class="format-group">
+              <button class="fmt-btn" data-md="h2" title="Titre de section">H2</button>
+              <button class="fmt-btn" data-md="h3" title="Sous-titre">H3</button>
+              <button class="fmt-btn" data-md="bold" title="Gras"><b>B</b></button>
+              <button class="fmt-btn" data-md="quote" title="Citation / Définition">“</button>
+              <button class="fmt-btn" data-md="code" title="Bloc de code">&lt;/&gt;</button>
+              <button class="fmt-btn" data-md="math-inline" title="Formule en ligne">$x$</button>
+              <button class="fmt-btn" data-md="math-block" title="Bloc équation">$$</button>
+              <button id="btn-open-symbols" class="fmt-btn" title="Insérer des symboles mathématiques, logiques ou informatiques">
+                Ω Symboles
+              </button>
+              <span class="fmt-sep"></span>
+              <button id="btn-open-drawing" class="fmt-btn" title="Dessiner un schéma à la souris">
+                Schéma
+              </button>
+            </div>
+            <div class="format-group">
+              <select id="grammar-lang" class="fmt-select" title="Langue de correction">
+                <option value="fr" selected>FR</option>
+                <option value="en">EN</option>
+              </select>
+              <button id="btn-check-grammar" class="fmt-btn" title="Vérifier l'orthographe et la grammaire (sélection ou page entière)">
+                Corriger
+              </button>
+              <span class="fmt-sep"></span>
+              <button id="btn-explain-selection" class="fmt-btn fmt-link" title="Envoyer le texte surligné vers le générateur de prompt">
+                Expliquer la sélection
+              </button>
+            </div>
+          </div>
+
+          <!-- PALETTE SYMBOLES MATHS / LOGIQUE / INFO -->
+          <div id="symbols-panel" class="symbols-panel hidden">
+            <div class="symbols-top">
+              <div class="symbols-tabs" id="symbols-tabs">
+                <button class="sym-tab active" data-cat="logique">Logique</button>
+                <button class="sym-tab" data-cat="ensembles">Ensembles</button>
+                <button class="sym-tab" data-cat="maths">Maths</button>
+                <button class="sym-tab" data-cat="grec">Grec</button>
+                <button class="sym-tab" data-cat="info">Informatique</button>
+              </div>
+              <div class="symbols-controls">
+                <input id="symbols-search" class="input-sm symbols-search" type="search" placeholder="Chercher (ex: somme, implique, join...)" />
+                <div class="segmented" title="Format d'insertion">
+                  <button class="seg-btn sym-mode-btn active" data-mode="unicode">Unicode</button>
+                  <button class="seg-btn sym-mode-btn" data-mode="latex">LaTeX</button>
+                </div>
+                <button id="btn-close-symbols" class="icon-btn tiny" title="Fermer">✕</button>
+              </div>
+            </div>
+            <div id="symbols-grid" class="symbols-grid"></div>
+          </div>
+
+          <!-- PANNEAU CORRECTION GRAMMATICALE -->
+          <div id="grammar-panel" class="grammar-panel hidden">
+            <div class="grammar-header">
+              <span id="grammar-summary" class="grammar-summary">Analyse en cours…</span>
+              <div class="grammar-header-actions">
+                <button id="btn-grammar-apply-all" class="btn btn-outline btn-sm hidden">Tout corriger</button>
+                <button id="btn-close-grammar" class="icon-btn tiny" title="Fermer">✕</button>
+              </div>
+            </div>
+            <div id="grammar-list" class="grammar-list"></div>
+          </div>
+
+          <div id="editor-panes" class="editor-panes mode-edit">
+            <textarea
+              id="note-content"
+              class="markdown-editor"
+              placeholder="Commencez à écrire votre cours en Markdown..."
+              spellcheck="true"
+            ></textarea>
+            <article id="note-preview" class="markdown-preview"></article>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- TIROIR LATÉRAL SOBRE (OUTILS PROMPT GEMINI) -->
+  <div id="prompt-drawer" class="drawer hidden" role="dialog" aria-modal="true">
+    <div id="drawer-backdrop" class="drawer-backdrop"></div>
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <h2>Prompts pour Gemini</h2>
+          <span class="drawer-sub">Optimisés pour Gemini 4 Hydrogen (Low)</span>
+        </div>
+        <div class="drawer-header-actions">
+          <a
+            href="https://gemini.google.com/app"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-outline btn-sm"
+          >
+            Ouvrir Gemini ↗
+          </a>
+          <button id="btn-close-drawer" class="icon-btn" title="Fermer">✕</button>
+        </div>
+      </div>
+
+      <div class="drawer-tabs">
+        <button class="drawer-tab active" data-tab="courses">Sur mes cours</button>
+        <button class="drawer-tab" data-tab="convert">Convertir PDF / DOCX</button>
+        <button class="drawer-tab" data-tab="import">Importer réponse</button>
+      </div>
+
+      <!-- TAB 1 : PROMPT MULTI-COURS -->
+      <section id="drawer-tab-courses" class="drawer-body">
+        <div class="field-block">
+          <div class="field-header">
+            <span class="field-label">1. Choisir un ou plusieurs cours</span>
+            <span id="picker-count" class="field-meta">0 sélectionné</span>
+          </div>
+          <div id="excerpt-banner" class="excerpt-banner hidden">
+            <span id="excerpt-label">Extrait sélectionné</span>
+            <button id="btn-clear-excerpt" class="link-btn">Retirer</button>
+          </div>
+          <div class="picker-toolbar">
+            <input id="picker-filter" class="input-sm" type="search" placeholder="Filtrer les cours..." />
+            <button id="btn-picker-current" class="link-btn">Cours ouvert</button>
+            <button id="btn-picker-clear" class="link-btn">Aucun</button>
+          </div>
+          <div id="course-picker-list" class="course-picker-list"></div>
+        </div>
+
+        <div class="field-block">
+          <span class="field-label">2. Que demander à Gemini ?</span>
+          <div class="tag-grid">
+            <label class="tag-option"><input type="checkbox" name="ai-action" value="structure" /><span>Structurer</span></label>
+            <label class="tag-option"><input type="checkbox" name="ai-action" value="summary" checked /><span>Fiche résumé</span></label>
+            <label class="tag-option"><input type="checkbox" name="ai-action" value="explain" /><span>Expliquer</span></label>
+            <label class="tag-option"><input type="checkbox" name="ai-action" value="flashcards" /><span>Flashcards</span></label>
+            <label class="tag-option"><input type="checkbox" name="ai-action" value="qcm" /><span>QCM</span></label>
+            <label class="tag-option"><input type="checkbox" name="ai-action" value="question" /><span>Question libre</span></label>
+          </div>
+        </div>
+
+        <div class="field-block">
+          <label class="field-label" for="ai-question">Question ou précision (optionnel)</label>
+          <textarea id="ai-question" class="textarea-clean" rows="2" placeholder="Ex: Compare les chapitres 1 et 2 et donne les formules à retenir..."></textarea>
+        </div>
+
+        <div class="options-inline">
+          <select id="ai-detail" class="input-sm">
+            <option value="concis">Concis</option>
+            <option value="standard" selected>Standard</option>
+            <option value="approfondi">Approfondi</option>
+          </select>
+          <input id="ai-level" class="input-sm" type="text" value="BUT / Licence" placeholder="Niveau" />
+        </div>
+
+        <label class="check-row">
+          <input id="ai-strict-only" type="checkbox" />
+          <span>Répondre uniquement à partir des cours sélectionnés</span>
+        </label>
+
+        <button id="btn-generate-prompt" class="btn btn-primary full-width">Générer le prompt</button>
+
+        <div class="field-block grow">
+          <div class="field-header">
+            <span class="field-label">Prompt prêt à copier</span>
+            <span id="prompt-stats" class="field-meta">0 car. · ~0 tok.</span>
+          </div>
+          <textarea id="generated-prompt" class="textarea-mono" rows="8" placeholder="Le prompt complet avec vos cours apparaîtra ici..."></textarea>
+          <button id="btn-copy-prompt" class="btn btn-outline full-width">Copier le prompt</button>
+        </div>
+      </section>
+
+      <!-- TAB 2 : CONVERTIR PDF / DOCX EN MARKDOWN -->
+      <section id="drawer-tab-convert" class="drawer-body hidden">
+        <p class="helper-text">
+          Joignez votre fichier (PDF, DOCX, PPTX, photos de cours) dans Gemini Web, puis collez ce prompt général pour obtenir un Markdown propre prêt à enregistrer ici.
+        </p>
+
+        <div class="field-block">
+          <span class="field-label">Mode de conversion</span>
+          <div class="radio-row">
+            <label class="tag-option">
+              <input type="radio" name="convert-fidelity" value="exact" checked />
+              <span>Fidélité complète</span>
+            </label>
+            <label class="tag-option">
+              <input type="radio" name="convert-fidelity" value="clean" />
+              <span>Nettoyage léger (diapos)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="field-block">
+          <label class="field-label" for="convert-extra">Consigne supplémentaire (optionnel)</label>
+          <input id="convert-extra" class="input-sm full-width" type="text" placeholder="Ex: Garde les exercices à la fin, traduis en français..." />
+        </div>
+
+        <div class="field-block">
+          <div class="field-header">
+            <span class="field-label">Prompt général de conversion</span>
+            <span id="convert-stats" class="field-meta"></span>
+          </div>
+          <textarea id="convert-prompt-output" class="textarea-mono" rows="9" readonly></textarea>
+          <button id="btn-copy-convert-prompt" class="btn btn-primary full-width">Copier le prompt de conversion</button>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="field-block">
+          <span class="field-label">Créer directement la page depuis la réponse Gemini</span>
+          <div class="options-inline">
+            <input id="convert-note-title" class="input-sm" type="text" placeholder="Titre du cours..." />
+            <select id="convert-note-subject" class="input-sm"></select>
+          </div>
+          <textarea id="convert-note-content" class="textarea-mono" rows="5" placeholder="Collez ici le Markdown généré par Gemini..."></textarea>
+          <button id="btn-save-converted-note" class="btn btn-outline full-width">Enregistrer comme nouvelle page</button>
+        </div>
+      </section>
+
+      <!-- TAB 3 : IMPORTER RÉPONSE (FICHES / FLASHCARDS / QCM) -->
+      <section id="drawer-tab-import" class="drawer-body hidden">
+        <p class="helper-text">
+          Collez ici une réponse de Gemini (fiche de révision Markdown ou réponse contenant un bloc JSON de Flashcards / QCM).
+        </p>
+
+        <div class="options-inline">
+          <input id="import-title" class="input-sm" type="text" placeholder="Titre (fiche ou deck)..." />
+          <select id="import-subject" class="input-sm"></select>
+        </div>
+
+        <div class="field-block grow">
+          <label class="field-label" for="import-raw">Réponse de Gemini</label>
+          <textarea id="import-raw" class="textarea-mono" rows="10" placeholder="Collez la réponse complète ici..."></textarea>
+        </div>
+
+        <div class="stack-actions">
+          <button id="btn-import-revision" class="btn btn-primary full-width">Importer en Flashcards / QCM</button>
+          <button id="btn-import-note" class="btn btn-outline full-width">Enregistrer comme nouvelle fiche</button>
+          <button id="btn-import-insert" class="btn btn-outline full-width">Insérer à la fin de la page ouverte</button>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- MODALE DESSIN DE SCHÉMA -->
+  <div id="drawing-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div id="drawing-backdrop" class="modal-backdrop"></div>
+    <div class="modal-panel drawing-modal-panel">
+      <div class="modal-header">
+        <h2 id="drawing-modal-title">Dessiner un schéma</h2>
+        <button id="btn-close-drawing" class="icon-btn" title="Fermer">✕</button>
+      </div>
+      <div class="drawing-toolbar">
+        <div class="drawing-tools">
+          <button class="draw-tool active" data-tool="pen" title="Crayon libre">Crayon</button>
+          <button class="draw-tool" data-tool="select" title="Sélectionner et déplacer une zone du schéma">Sélection</button>
+          <button class="draw-tool" data-tool="arrow" title="Flèche">Flèche</button>
+          <button class="draw-tool" data-tool="line" title="Ligne droite">Ligne</button>
+          <button class="draw-tool" data-tool="rect" title="Rectangle">Rect</button>
+          <button class="draw-tool" data-tool="ellipse" title="Cercle / Ellipse">Cercle</button>
+          <button class="draw-tool" data-tool="text" title="Ajouter un texte">Texte</button>
+          <button class="draw-tool" data-tool="eraser" title="Gomme">Gomme</button>
+        </div>
+
+        <div class="drawing-options">
+          <div class="color-swatches">
+            <button class="swatch active" data-color="#2f2f2f" style="background:#2f2f2f" title="Noir"></button>
+            <button class="swatch" data-color="#787774" style="background:#787774" title="Gris"></button>
+            <button class="swatch" data-color="#2383e2" style="background:#2383e2" title="Bleu"></button>
+            <button class="swatch" data-color="#eb5757" style="background:#eb5757" title="Rouge"></button>
+            <button class="swatch" data-color="#0f7b6c" style="background:#0f7b6c" title="Vert"></button>
+            <button class="swatch" data-color="#d9730d" style="background:#d9730d" title="Orange"></button>
+          </div>
+
+          <label class="stroke-control" title="Taille du trait">
+            <span id="draw-width-dot" class="stroke-dot"></span>
+            <input id="draw-width" type="range" min="1" max="24" value="4" />
+            <span id="draw-width-val" class="stroke-val">4px</span>
+          </label>
+
+          <label class="check-row" style="margin-left:4px">
+            <input id="draw-grid" type="checkbox" checked />
+            <span>Grille</span>
+          </label>
+        </div>
+
+        <div class="drawing-history">
+          <button id="btn-draw-undo" class="btn btn-outline btn-sm" title="Annuler (Ctrl+Z)">Annuler</button>
+          <button id="btn-draw-redo" class="btn btn-outline btn-sm" title="Rétablir">Rétablir</button>
+          <button id="btn-draw-clear" class="btn btn-outline btn-sm">Effacer</button>
+        </div>
+      </div>
+
+      <div class="drawing-stage">
+        <canvas id="drawing-canvas" width="860" height="460"></canvas>
+      </div>
+
+      <div class="drawing-footer">
+        <input id="draw-caption" class="input-sm" type="text" placeholder="Légende du schéma (ex: Arbre binaire, Architecture réseau...)" />
+        <div class="drawing-footer-actions">
+          <button id="btn-delete-drawing" class="btn btn-outline btn-danger-outline hidden">Supprimer</button>
+          <button id="btn-cancel-drawing" class="btn btn-outline">Annuler</button>
+          <button id="btn-insert-drawing" class="btn btn-primary">Insérer dans la page</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE RÉVISIONS (FLASHCARDS & QCM) -->
+  <div id="revisions-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div id="modal-backdrop" class="modal-backdrop"></div>
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 id="modal-title">Révisions</h2>
+        <button id="btn-close-modal" class="icon-btn">✕</button>
+      </div>
+      <div id="revisions-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+</body>
+</html>

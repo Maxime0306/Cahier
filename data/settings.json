@@ -1,0 +1,19 @@
+{
+  "theme": "light",
+  "view_mode": "split",
+  "sidebar_collapsed": false,
+  "collapsed_subjects": [
+    "Qdev"
+  ],
+  "last_note_id": "IA/cours",
+  "grammar_lang": "fr",
+  "symbol_mode": "unicode",
+  "symbol_cat": "info",
+  "ai_detail": "standard",
+  "ai_level": "BUT / Licence",
+  "ai_strict_only": false,
+  "convert_fidelity": "exact",
+  "draw_color": "#2f2f2f",
+  "draw_width": 4,
+  "draw_grid": true
+}
