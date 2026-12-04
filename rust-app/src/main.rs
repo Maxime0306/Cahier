@@ -741,6 +741,134 @@ fn resolve_data_dir() -> PathBuf {
     cwd.join("data")
 }
 
+fn default_export_dir(data_dir: &std::path::Path) -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        let home_path = PathBuf::from(home);
+        let downloads = home_path.join("Downloads");
+        return downloads;
+    }
+    data_dir.join("exports")
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home);
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+fn resolve_export_dir(settings: &AppSettings, data_dir: &std::path::Path) -> PathBuf {
+    if let Some(ref custom) = settings.export_dir {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return expand_tilde(trimmed);
+        }
+    }
+    default_export_dir(data_dir)
+}
+
+fn shorten_home_path(path: &std::path::Path) -> String {
+    if let Ok(home) = std::env::var("HOME") {
+        let home_path = PathBuf::from(&home);
+        if let Ok(rel) = path.strip_prefix(&home_path) {
+            if rel.as_os_str().is_empty() {
+                return "~".to_string();
+            }
+            return format!("~/{}", rel.display());
+        }
+    }
+    path.display().to_string()
+}
+
+fn theme_name_to_mode(name: &str) -> i32 {
+    match name.trim().to_lowercase().as_str() {
+        "dark" | "sombre" => 1,
+        "color" | "couleur" => 2,
+        _ => 0,
+    }
+}
+
+fn mode_to_theme_name(mode: i32) -> &'static str {
+    match mode {
+        1 => "dark",
+        2 => "color",
+        _ => "light",
+    }
+}
+
+fn mode_to_theme_label(mode: i32) -> &'static str {
+    match mode {
+        1 => "Sombre",
+        2 => "Couleur macOS",
+        _ => "Clair",
+    }
+}
+
+fn apply_theme(ui: &AppWindow, mode: i32) {
+    let clamped = if (0..=2).contains(&mode) { mode } else { 0 };
+    ui.set_theme_mode(clamped);
+    let scheme = if clamped == 1 {
+        slint::private_unstable_api::re_exports::ColorScheme::Dark
+    } else {
+        slint::private_unstable_api::re_exports::ColorScheme::Light
+    };
+    ui.global::<Palette>().set_color_scheme(scheme);
+}
+
+enum NativeDirPick {
+    Selected(PathBuf),
+    Cancelled,
+    Unavailable,
+}
+
+fn pick_directory_native(initial: &std::path::Path) -> NativeDirPick {
+    let initial_str = format!("{}/", initial.display());
+    if let Ok(out) = Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--directory",
+            "--title=Choisir le dossier d'export",
+            &format!("--filename={initial_str}"),
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !picked.is_empty() {
+                return NativeDirPick::Selected(PathBuf::from(picked));
+            }
+        }
+        return NativeDirPick::Cancelled;
+    }
+
+    if let Ok(out) = Command::new("kdialog")
+        .args([
+            "--getexistingdirectory",
+            &initial.display().to_string(),
+            "--title",
+            "Choisir le dossier d'export",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !picked.is_empty() {
+                return NativeDirPick::Selected(PathBuf::from(picked));
+            }
+        }
+        return NativeDirPick::Cancelled;
+    }
+
+    NativeDirPick::Unavailable
+}
+
 fn kind_to_index(kind: &NoteKind) -> i32 {
     match kind {
         NoteKind::Cours => 0,
@@ -1070,11 +1198,7 @@ fn save_current_note(ui: &AppWindow, st: &mut AppState) {
 }
 
 fn persist_ui_settings(ui: &AppWindow, st: &mut AppState) {
-    st.settings.theme = if ui.get_dark_mode() {
-        "dark".to_string()
-    } else {
-        "light".to_string()
-    };
+    st.settings.theme = mode_to_theme_name(ui.get_theme_mode()).to_string();
     st.settings.view_mode = match ui.get_view_mode() {
         0 => "edit",
         2 => "preview",
@@ -1136,9 +1260,10 @@ fn sync_command_palette(ui: &AppWindow, st: &AppState, query: &str) {
         ("cmd:focus", "Basculer le Mode Focus / Zen", "Masquer les panneaux annexes", "Vue", "Esc"),
         ("cmd:outline", "Afficher / masquer le Plan (Outline)", "Table des matières et statistiques du cours", "Vue", ""),
         ("cmd:pomodoro", "Démarrer / Pause Pomodoro", "Cycle d'étude 25 min / 5 min", "Focus", ""),
-        ("cmd:theme", "Changer de thème (Papier / Ardoise)", "Basculer clair / sombre", "Apparence", ""),
-        ("cmd:export_pdf", "Exporter le cours en PDF", "Enregistrer dans data/exports/", "Export", ""),
-        ("cmd:export_docx", "Exporter le cours en Word (.docx)", "Enregistrer dans data/exports/", "Export", ""),
+        ("cmd:theme", "Changer d'apparence (Clair / Sombre / Couleur)", "Basculer entre Clair, Sombre et Couleur macOS", "Apparence", ""),
+        ("cmd:export_pdf", "Exporter le cours en PDF", "Enregistrer dans le dossier d'export", "Export", ""),
+        ("cmd:export_docx", "Exporter le cours en Word (.docx)", "Enregistrer dans le dossier d'export", "Export", ""),
+        ("cmd:export_dir", "Choisir le dossier d'export", "Modifier la destination des exports (défaut ~/Downloads)", "Export", ""),
     ];
 
     let mut items: Vec<CommandItem> = Vec::new();
@@ -1279,7 +1404,11 @@ fn main() -> Result<(), slint::PlatformError> {
     }));
 
     // Appliquer les réglages persistants
-    ui.set_dark_mode(settings.theme == "dark");
+    apply_theme(&ui, theme_name_to_mode(&settings.theme));
+    {
+        let exp_dir = resolve_export_dir(&settings, &state.borrow().storage.data_dir);
+        ui.set_export_dir_display(shorten_home_path(&exp_dir).into());
+    }
     ui.set_view_mode(match settings.view_mode.as_str() {
         "edit" => 0,
         "preview" => 2,
@@ -1332,9 +1461,21 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_w = ui.as_weak();
         let st_c = state.clone();
+        let tt = toast_timer.clone();
         ui.on_toggle_theme_requested(move || {
             let Some(u) = ui_w.upgrade() else { return };
-            u.set_dark_mode(!u.get_dark_mode());
+            let next = (u.get_theme_mode() + 1) % 3;
+            apply_theme(&u, next);
+            persist_ui_settings(&u, &mut st_c.borrow_mut());
+            show_toast(&u, &tt, &format!("Apparence : {}", mode_to_theme_label(next)));
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_set_theme_mode_requested(move |mode| {
+            let Some(u) = ui_w.upgrade() else { return };
+            apply_theme(&u, mode);
             persist_ui_settings(&u, &mut st_c.borrow_mut());
         });
     }
@@ -1572,6 +1713,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 "cmd:theme" => u.invoke_toggle_theme_requested(),
                 "cmd:export_pdf" => u.invoke_export_requested("pdf".into()),
                 "cmd:export_docx" => u.invoke_export_requested("docx".into()),
+                "cmd:export_dir" => u.invoke_choose_export_dir_requested(),
                 _ => {}
             }
         });
@@ -2031,8 +2173,11 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ref note) = st.current_note else {
                 return;
             };
-            let export_dir = st.storage.data_dir.join("exports");
-            let _ = fs::create_dir_all(&export_dir);
+            let export_dir = resolve_export_dir(&st.settings, &st.storage.data_dir);
+            if let Err(e) = fs::create_dir_all(&export_dir) {
+                show_toast(&u, &tt, &format!("Impossible de créer le dossier d'export : {e}"));
+                return;
+            }
             let stem = slugify_filename(&note.title);
             let result: Result<(Vec<u8>, &str), String> = match fmt.as_str() {
                 "pdf" => export_pdf(note, &st.storage).map(|b| (b, "pdf")),
@@ -2044,12 +2189,78 @@ fn main() -> Result<(), slint::PlatformError> {
             match result {
                 Ok((bytes, ext)) => {
                     let out_path = export_dir.join(format!("{stem}.{ext}"));
-                    if fs::write(&out_path, bytes).is_ok() {
-                        show_toast(&u, &tt, &format!("Exporté : data/exports/{stem}.{ext}"));
+                    match fs::write(&out_path, bytes) {
+                        Ok(_) => show_toast(&u, &tt, &format!("Exporté : {}", shorten_home_path(&out_path))),
+                        Err(e) => show_toast(&u, &tt, &format!("Erreur d'écriture : {e}")),
                     }
                 }
                 Err(err) => show_toast(&u, &tt, &err),
             }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_choose_export_dir_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let current_dir = {
+                let st = st_c.borrow();
+                resolve_export_dir(&st.settings, &st.storage.data_dir)
+            };
+            match pick_directory_native(&current_dir) {
+                NativeDirPick::Selected(dir) => {
+                    let mut st = st_c.borrow_mut();
+                    st.settings.export_dir = Some(dir.display().to_string());
+                    let _ = st.storage.save_settings(&st.settings);
+                    let short = shorten_home_path(&dir);
+                    u.set_export_dir_display(short.as_str().into());
+                    show_toast(&u, &tt, &format!("Dossier d'export : {short}"));
+                }
+                NativeDirPick::Cancelled => {}
+                NativeDirPick::Unavailable => {
+                    u.set_export_dir_input(shorten_home_path(&current_dir).into());
+                    u.set_show_export_dir_dialog(true);
+                }
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_save_export_dir_requested(move |raw_path| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let trimmed = raw_path.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let path = expand_tilde(trimmed);
+            if let Err(e) = fs::create_dir_all(&path) {
+                show_toast(&u, &tt, &format!("Dossier invalide : {e}"));
+                return;
+            }
+            let mut st = st_c.borrow_mut();
+            st.settings.export_dir = Some(path.display().to_string());
+            let _ = st.storage.save_settings(&st.settings);
+            let short = shorten_home_path(&path);
+            u.set_export_dir_display(short.as_str().into());
+            show_toast(&u, &tt, &format!("Dossier d'export : {short}"));
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_reset_export_dir_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            st.settings.export_dir = None;
+            let _ = st.storage.save_settings(&st.settings);
+            let def = default_export_dir(&st.storage.data_dir);
+            let short = shorten_home_path(&def);
+            u.set_export_dir_display(short.as_str().into());
+            show_toast(&u, &tt, &format!("Dossier d'export réinitialisé : {short}"));
         });
     }
 

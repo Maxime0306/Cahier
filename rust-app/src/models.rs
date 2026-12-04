@@ -360,6 +360,7 @@ pub struct AppSettings {
     pub pomodoro_sessions: u32,
     pub pinned_note_ids: Vec<String>,
     pub open_tab_ids: Vec<String>,
+    pub export_dir: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -385,6 +386,7 @@ impl Default for AppSettings {
             pomodoro_sessions: 0,
             pinned_note_ids: Vec::new(),
             open_tab_ids: Vec::new(),
+            export_dir: None,
         }
     }
 }

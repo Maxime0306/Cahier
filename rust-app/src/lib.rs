@@ -353,7 +353,7 @@ Voici tes révisions basées sur le cours !
         assert!(defaults.draw_grid);
 
         let updated = AppSettings {
-            theme: "dark".to_string(),
+            theme: "color".to_string(),
             view_mode: "split".to_string(),
             sidebar_collapsed: true,
             collapsed_subjects: vec!["Maths".to_string()],
@@ -373,6 +373,7 @@ Voici tes révisions basées sur le cours !
             pomodoro_sessions: 3,
             pinned_note_ids: vec!["Maths/algebre".to_string()],
             open_tab_ids: vec!["Maths/algebre".to_string(), "Algo/tri".to_string()],
+            export_dir: Some("/home/maxime/Downloads".to_string()),
         };
         s1.save_settings(&updated).unwrap();
         assert!(tmp.path().join("settings.json").exists());
