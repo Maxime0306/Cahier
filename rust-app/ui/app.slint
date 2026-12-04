@@ -464,24 +464,9 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
-                        Rectangle {
-                            width: 20px;
-                            height: 20px;
-                            y: 5px;
-                            border-radius: 5px;
-                            background: root.t.primary;
-                            Text {
-                                text: "C";
-                                font-size: 12px;
-                                font-weight: 700;
-                                color: root.t.primary_text;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
                         Text {
                             text: "Cahier";
-                            font-size: 14.5px;
+                            font-size: 15px;
                             font-weight: 700;
                             color: root.t.text;
                             vertical-alignment: center;
@@ -589,7 +574,8 @@ export component AppWindow inherits Window {
                             padding-left: 8px;
                             padding-right: 8px;
                             spacing: 8px;
-                            Text { text: "+"; font-size: 14px; font-weight: 600; color: root.t.text_muted; vertical-alignment: center; }
+                            alignment: start;
+                            Text { width: 16px; text: "+"; font-size: 14px; font-weight: 600; color: root.t.text_muted; horizontal-alignment: center; vertical-alignment: center; }
                             Text { text: "Nouvelle page"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
                         }
                     }
@@ -610,7 +596,8 @@ export component AppWindow inherits Window {
                             padding-left: 8px;
                             padding-right: 8px;
                             spacing: 8px;
-                            Text { text: "✦"; font-size: 12px; color: root.t.accent; vertical-alignment: center; }
+                            alignment: start;
+                            Text { width: 16px; text: "✦"; font-size: 12px; color: root.t.accent; horizontal-alignment: center; vertical-alignment: center; }
                             Text { text: "Prompt Gemini"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
                         }
                     }
@@ -631,7 +618,8 @@ export component AppWindow inherits Window {
                             padding-left: 8px;
                             padding-right: 8px;
                             spacing: 8px;
-                            Text { text: "⇄"; font-size: 13px; color: root.t.text_muted; vertical-alignment: center; }
+                            alignment: start;
+                            Text { width: 16px; text: "⇄"; font-size: 13px; color: root.t.text_muted; horizontal-alignment: center; vertical-alignment: center; }
                             Text { text: "Convertir PDF / DOCX"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
                         }
                     }
@@ -654,7 +642,8 @@ export component AppWindow inherits Window {
                             alignment: space-between;
                             HorizontalLayout {
                                 spacing: 8px;
-                                Text { text: "◫"; font-size: 13px; color: root.t.text_muted; vertical-alignment: center; }
+                                alignment: start;
+                                Text { width: 16px; text: "◫"; font-size: 13px; color: root.t.text_muted; horizontal-alignment: center; vertical-alignment: center; }
                                 Text { text: "Révisions"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
                             }
                             Rectangle {
@@ -812,8 +801,14 @@ export component AppWindow inherits Window {
         }
 
         // === ZONE PRINCIPALE ===
-        VerticalLayout {
+        Rectangle {
             horizontal-stretch: 1;
+            height: 100%;
+            background: root.t.bg;
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
 
             // --- TOPBAR ---
             Rectangle {
@@ -966,14 +961,17 @@ export component AppWindow inherits Window {
                 background: root.t.bg;
 
                 VerticalLayout {
-                    padding-left: 48px;
-                    padding-right: 48px;
-                    padding-top: 24px;
+                    width: 100%;
+                    height: 100%;
+                    padding-left: 36px;
+                    padding-right: 36px;
+                    padding-top: 20px;
                     padding-bottom: 18px;
                     spacing: 12px;
 
                     // Grand titre LineEdit
                     LineEdit {
+                        horizontal-stretch: 1;
                         text <=> root.note_title;
                         placeholder-text: "Sans titre";
                         font-size: 24px;
@@ -982,6 +980,7 @@ export component AppWindow inherits Window {
 
                     // Propriétés façon Notion (Matière, Type, Tags)
                     Rectangle {
+                        horizontal-stretch: 1;
                         border-radius: 6px;
                         background: root.t.surface_subtle;
                         border-width: 1px;
@@ -993,6 +992,7 @@ export component AppWindow inherits Window {
 
                             HorizontalLayout {
                                 spacing: 12px;
+                                alignment: start;
                                 Text {
                                     width: 78px;
                                     text: "Matière";
@@ -1021,6 +1021,7 @@ export component AppWindow inherits Window {
                                     current-index <=> root.note_kind_index;
                                     selected(val) => { root.note_kind_changed(val); }
                                 }
+                                Rectangle { horizontal-stretch: 1; }
                             }
 
                             HorizontalLayout {
@@ -1101,7 +1102,7 @@ export component AppWindow inherits Window {
 
                                 ComboBox {
                                     width: 72px;
-                                    y: 3px;
+                                    height: 28px;
                                     model: root.grammar_lang_options;
                                     current-index <=> root.grammar_lang_index;
                                     selected(val) => { root.grammar_lang_changed(val); }
@@ -1330,6 +1331,7 @@ export component AppWindow inherits Window {
 
                     // Éditeur Markdown principal
                     TextEdit {
+                        horizontal-stretch: 1;
                         vertical-stretch: 1;
                         text <=> root.note_content;
                         placeholder-text: "Commencez à écrire votre cours en Markdown...";
@@ -1338,6 +1340,7 @@ export component AppWindow inherits Window {
                         edited(val) => { root.note_content_edited(val); }
                     }
                 }
+            }
             }
         }
     }
@@ -1866,7 +1869,7 @@ export component AppWindow inherits Window {
                             // 6 pastilles couleurs
                             HorizontalLayout {
                                 spacing: 6px;
-                                y: 3px;
+                                padding-top: 3px;
                                 for swatch in [
                                     { hex: "#2f2f2f", col: #2f2f2f },
                                     { hex: "#787774", col: #787774 },
@@ -2106,7 +2109,7 @@ export component AppWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    y: 4px;
+                                    padding-top: 4px;
                                     NotionBtn {
                                         label: "Réviser";
                                         compact: true;
