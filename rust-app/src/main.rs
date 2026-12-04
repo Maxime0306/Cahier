@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use cahier_core::models::{
 use cahier_core::prompt_builder::{build_document_conversion_prompt, build_prompt};
 use cahier_core::storage::{slugify_filename, Storage};
 use image::{ImageFormat, Rgba, RgbaImage};
+use regex::Regex;
 use slint::{
     ComponentHandle, Image as SlintImage, ModelRc, SharedPixelBuffer, SharedString, Timer,
     TimerMode, VecModel,
@@ -411,6 +413,272 @@ fn blit_alpha(dst: &mut RgbaImage, src: &RgbaImage, ox: i32, oy: i32) {
     }
 }
 
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        '*' => [0x00, 0x15, 0x0E, 0x1F, 0x0E, 0x15, 0x00],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
+        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        '?' => [0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
+        ' ' => [0x00; 7],
+        _ => [0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F],
+    }
+}
+
+fn draw_bitmap_text(img: &mut RgbaImage, start_x: i32, start_y: i32, text: &str, scale: i32, color: Rgba<u8>) {
+    let sc = scale.clamp(2, 5);
+    let mut cx = start_x;
+    let iw = img.width() as i32;
+    let ih = img.height() as i32;
+    for ch in text.chars() {
+        let ascii = match ch {
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' => 'E',
+            'à' | 'â' | 'ä' | 'À' | 'Â' => 'A',
+            'ù' | 'û' | 'ü' | 'Ù' => 'U',
+            'ô' | 'ö' | 'Ô' => 'O',
+            'î' | 'ï' | 'Î' => 'I',
+            'ç' | 'Ç' => 'C',
+            other => other,
+        };
+        let rows = glyph_5x7(ascii);
+        for (ry, bits) in rows.iter().enumerate() {
+            for rx in 0..5 {
+                if (bits & (1 << (4 - rx))) != 0 {
+                    for sy in 0..sc {
+                        for sx in 0..sc {
+                            let px = cx + (rx as i32) * sc + sx;
+                            let py = start_y + (ry as i32) * sc + sy;
+                            if px >= 0 && px < iw && py >= 0 && py < ih {
+                                img.put_pixel(px as u32, py as u32, color);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cx += 6 * sc;
+    }
+}
+
+fn load_png_as_slint_image(path: &std::path::Path) -> Option<SlintImage> {
+    let dyn_img = image::open(path).ok()?;
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut buf = SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    buf.make_mut_bytes().copy_from_slice(rgba.as_raw());
+    Some(SlintImage::from_rgba8(buf))
+}
+
+fn sync_preview(ui: &AppWindow, st: &AppState) {
+    let raw = ui.get_note_content().to_string();
+    let img_re = Regex::new(r"^!\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp))(?:\?[^)]*)?\)$").unwrap();
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut blocks: Vec<PreviewBlock> = Vec::new();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i].trim();
+        if line.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Bloc de code ```
+        if let Some(rest) = line.strip_prefix("```") {
+            let lang = rest.trim().to_string();
+            let mut code_lines = Vec::new();
+            i += 1;
+            while i < lines.len() && !lines[i].trim().starts_with("```") {
+                code_lines.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            blocks.push(PreviewBlock {
+                kind: "code".into(),
+                text: code_lines.join("\n").into(),
+                lang: lang.into(),
+                image: SlintImage::default(),
+                image_filename: "".into(),
+                image_alt: "".into(),
+            });
+            continue;
+        }
+
+        // Bloc maths $$
+        if line.starts_with("$$") {
+            let mut math_text = line.trim_matches('$').trim().to_string();
+            if !line.ends_with("$$") || line == "$$" {
+                let mut mlines = Vec::new();
+                if !math_text.is_empty() {
+                    mlines.push(math_text);
+                }
+                i += 1;
+                while i < lines.len() && !lines[i].trim().starts_with("$$") {
+                    mlines.push(lines[i].trim().to_string());
+                    i += 1;
+                }
+                math_text = mlines.join("  ");
+            }
+            i += 1;
+            blocks.push(PreviewBlock {
+                kind: "math".into(),
+                text: math_text.into(),
+                lang: "".into(),
+                image: SlintImage::default(),
+                image_filename: "".into(),
+                image_alt: "".into(),
+            });
+            continue;
+        }
+
+        // Image schéma PNG
+        if let Some(caps) = img_re.captures(line) {
+            let alt = caps.get(1).map(|m| m.as_str()).unwrap_or("Schéma");
+            let filename = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+            let img = st
+                .storage
+                .get_asset_path(filename)
+                .and_then(|p| load_png_as_slint_image(&p))
+                .unwrap_or_default();
+            blocks.push(PreviewBlock {
+                kind: "image".into(),
+                text: "".into(),
+                lang: "".into(),
+                image: img,
+                image_filename: filename.into(),
+                image_alt: if alt.is_empty() { "Schéma" } else { alt }.into(),
+            });
+            i += 1;
+            continue;
+        }
+
+        // Titres
+        if let Some(t) = line.strip_prefix("### ").or_else(|| line.strip_prefix("#### ")) {
+            blocks.push(PreviewBlock {
+                kind: "h3".into(),
+                text: t.trim().into(),
+                lang: "".into(),
+                image: SlintImage::default(),
+                image_filename: "".into(),
+                image_alt: "".into(),
+            });
+            i += 1;
+            continue;
+        }
+        if let Some(t) = line.strip_prefix("## ") {
+            blocks.push(PreviewBlock {
+                kind: "h2".into(),
+                text: t.trim().into(),
+                lang: "".into(),
+                image: SlintImage::default(),
+                image_filename: "".into(),
+                image_alt: "".into(),
+            });
+            i += 1;
+            continue;
+        }
+        if let Some(t) = line.strip_prefix("# ") {
+            blocks.push(PreviewBlock {
+                kind: "h1".into(),
+                text: t.trim().into(),
+                lang: "".into(),
+                image: SlintImage::default(),
+                image_filename: "".into(),
+                image_alt: "".into(),
+            });
+            i += 1;
+            continue;
+        }
+
+        // Citation >
+        if let Some(q) = line.strip_prefix('>') {
+            blocks.push(PreviewBlock {
+                kind: "quote".into(),
+                text: q.trim().into(),
+                lang: "".into(),
+                image: SlintImage::default(),
+                image_filename: "".into(),
+                image_alt: "".into(),
+            });
+            i += 1;
+            continue;
+        }
+
+        // Liste
+        if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            blocks.push(PreviewBlock {
+                kind: "list".into(),
+                text: item.trim().replace("**", "").into(),
+                lang: "".into(),
+                image: SlintImage::default(),
+                image_filename: "".into(),
+                image_alt: "".into(),
+            });
+            i += 1;
+            continue;
+        }
+
+        // Paragraphe
+        blocks.push(PreviewBlock {
+            kind: "paragraph".into(),
+            text: line.replace("**", "").into(),
+            lang: "".into(),
+            image: SlintImage::default(),
+            image_filename: "".into(),
+            image_alt: "".into(),
+        });
+        i += 1;
+    }
+
+    ui.set_preview_blocks(ModelRc::new(VecModel::from(blocks)));
+}
+
 struct AppState {
     storage: Storage,
     notes: Vec<NoteMeta>,
@@ -645,6 +913,7 @@ fn open_note_in_ui(ui: &AppWindow, st: &mut AppState, note_id: &str) {
         st.current_note = Some(note);
         st.dirty_note = false;
         sync_sidebar_and_subjects(ui, st);
+        sync_preview(ui, st);
     } else {
         st.current_note = None;
         ui.set_has_current_note(false);
@@ -703,6 +972,12 @@ fn persist_ui_settings(ui: &AppWindow, st: &mut AppState) {
     } else {
         "light".to_string()
     };
+    st.settings.view_mode = match ui.get_view_mode() {
+        0 => "edit",
+        2 => "preview",
+        _ => "split",
+    }
+    .to_string();
     st.settings.sidebar_collapsed = ui.get_sidebar_collapsed();
     st.settings.collapsed_subjects = st.collapsed_subjects.iter().cloned().collect();
     st.settings.last_note_id = st.current_note.as_ref().map(|n| n.id.clone());
@@ -840,6 +1115,11 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // Appliquer les réglages persistants
     ui.set_dark_mode(settings.theme == "dark");
+    ui.set_view_mode(match settings.view_mode.as_str() {
+        "edit" => 0,
+        "preview" => 2,
+        _ => 1,
+    });
     ui.set_sidebar_collapsed(settings.sidebar_collapsed);
     ui.set_grammar_lang_index(if settings.grammar_lang == "en" { 1 } else { 0 });
     ui.set_symbols_latex_mode(settings.symbol_mode == "latex");
@@ -879,7 +1159,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
-    // Thème & sidebar
+    // Thème, vue & sidebar
     {
         let ui_w = ui.as_weak();
         let st_c = state.clone();
@@ -887,6 +1167,26 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(u) = ui_w.upgrade() else { return };
             u.set_dark_mode(!u.get_dark_mode());
             persist_ui_settings(&u, &mut st_c.borrow_mut());
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_view_mode_changed(move |mode| {
+            let Some(u) = ui_w.upgrade() else { return };
+            u.set_view_mode(mode);
+            let mut st = st_c.borrow_mut();
+            if mode != 0 {
+                sync_preview(&u, &st);
+            }
+            persist_ui_settings(&u, &mut st);
+        });
+    }
+    {
+        ui.on_open_gemini_web_requested(move || {
+            let _ = Command::new("xdg-open")
+                .arg("https://gemini.google.com/app")
+                .spawn();
         });
     }
 
@@ -1100,7 +1400,16 @@ fn main() -> Result<(), slint::PlatformError> {
         let s2 = schedule_save.clone();
         ui.on_note_tags_edited(move |_| s2());
         let s3 = schedule_save.clone();
-        ui.on_note_content_edited(move |_| s3());
+        let ui_w_prev = ui.as_weak();
+        let st_c_prev = state.clone();
+        ui.on_note_content_edited(move |_| {
+            if let Some(u) = ui_w_prev.upgrade() {
+                if u.get_view_mode() != 0 {
+                    sync_preview(&u, &st_c_prev.borrow());
+                }
+            }
+            s3();
+        });
     }
 
     {
@@ -1131,15 +1440,20 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(u) = ui_w.upgrade() else { return };
             let snippet = match kind.as_str() {
                 "h2" => "\n## Titre de section\n",
+                "h3" => "\n### Sous-titre\n",
                 "bold" => "**texte**",
+                "quote" => "\n> Définition ou remarque\n",
                 "code" => "\n```python\n# code\n```\n",
-                "math" => "$x^2 + y^2 = z^2$",
+                "math" | "math-inline" => "$x^2 + y^2 = z^2$",
+                "math-block" => "\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$\n",
                 _ => "",
             };
             let mut cur = u.get_note_content().to_string();
             cur.push_str(snippet);
             u.set_note_content(cur.into());
-            save_current_note(&u, &mut st_c.borrow_mut());
+            let mut st = st_c.borrow_mut();
+            sync_preview(&u, &st);
+            save_current_note(&u, &mut st);
         });
     }
 
@@ -1763,6 +2077,20 @@ fn main() -> Result<(), slint::PlatformError> {
             }
 
             eng.commit_selection(true);
+
+            // Outil Texte : tamponner le texte saisi sur le canvas
+            if eng.tool == "text" {
+                let label = u.get_draw_text_stamp().to_string();
+                let trimmed = label.trim();
+                if !trimmed.is_empty() {
+                    let scale = (eng.width / 2).clamp(2, 5);
+                    draw_bitmap_text(&mut eng.canvas, x, y, trimmed, scale, eng.color);
+                    eng.push_history();
+                    u.set_drawing_image(eng.to_slint_image());
+                }
+                return;
+            }
+
             eng.drawing = true;
             eng.start_x = x;
             eng.start_y = y;
@@ -1925,6 +2253,69 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_w = ui.as_weak();
         let st_c = state.clone();
+        ui.on_edit_schema_requested(move |filename, alt| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            let fname = filename.to_string();
+            if let Some(path) = st.storage.get_asset_path(&fname) {
+                if let Ok(dyn_img) = image::open(&path) {
+                    let resized = dyn_img
+                        .resize_exact(CANVAS_W, CANVAS_H, image::imageops::FilterType::Triangle)
+                        .to_rgba8();
+                    st.draw_engine.selection = None;
+                    st.draw_engine.canvas = resized;
+                    let snap = st.draw_engine.canvas.clone();
+                    st.draw_engine.history.clear();
+                    st.draw_engine.history.push(snap);
+                    st.draw_engine.history_idx = 0;
+                    st.draw_engine.editing_filename = Some(fname);
+                    u.set_drawing_editing_existing(true);
+                    u.set_draw_caption(alt);
+                    u.set_drawing_image(st.draw_engine.to_slint_image());
+                    u.set_show_drawing_modal(true);
+                }
+            }
+        });
+    }
+    {
+        let delete_schema = {
+            let ui_w = ui.as_weak();
+            let st_c = state.clone();
+            let tt = toast_timer.clone();
+            move |fname: String| {
+                let Some(u) = ui_w.upgrade() else { return };
+                let mut st = st_c.borrow_mut();
+                let _ = st.storage.delete_asset(&fname);
+                let escaped = regex::escape(&fname);
+                let pat = format!(r"\n?!\[[^\]]*\]\(/api/assets/{escaped}(?:\?[^)]*)?\)\n?");
+                if let Ok(re) = Regex::new(&pat) {
+                    let content = u.get_note_content().to_string();
+                    let cleaned = re.replace_all(&content, "\n").to_string();
+                    u.set_note_content(cleaned.into());
+                }
+                st.draw_engine.editing_filename = None;
+                u.set_show_drawing_modal(false);
+                sync_preview(&u, &st);
+                save_current_note(&u, &mut st);
+                show_toast(&u, &tt, "Schéma supprimé définitivement.");
+            }
+        };
+
+        let d1 = delete_schema.clone();
+        ui.on_delete_schema_requested(move |fname| d1(fname.to_string()));
+
+        let d2 = delete_schema;
+        let st_c = state.clone();
+        ui.on_draw_delete_requested(move || {
+            let maybe = st_c.borrow().draw_engine.editing_filename.clone();
+            if let Some(fname) = maybe {
+                d2(fname);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
         let tt = toast_timer.clone();
         ui.on_draw_insert_requested(move || {
             let Some(u) = ui_w.upgrade() else { return };
@@ -1938,12 +2329,37 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let caption = u.get_draw_caption().to_string();
             let label = if caption.trim().is_empty() { "Schéma" } else { caption.trim() };
+
+            if let Some(existing) = st.draw_engine.editing_filename.clone() {
+                if st.storage.update_drawing_png(&existing, &png).unwrap_or(false) {
+                    let escaped = regex::escape(&existing);
+                    let pat = format!(r"!\[[^\]]*\]\(/api/assets/{escaped}(?:\?[^)]*)?\)");
+                    if let Ok(re) = Regex::new(&pat) {
+                        let content = u.get_note_content().to_string();
+                        let updated_md = re
+                            .replace_all(&content, format!("![{label}](/api/assets/{existing})"))
+                            .to_string();
+                        u.set_note_content(updated_md.into());
+                    }
+                    st.draw_engine.editing_filename = None;
+                    u.set_show_drawing_modal(false);
+                    sync_preview(&u, &st);
+                    save_current_note(&u, &mut st);
+                    show_toast(&u, &tt, "Schéma mis à jour !");
+                }
+                return;
+            }
+
             if let Ok(filename) = st.storage.save_drawing_png(&png) {
                 let md = format!("\n![{label}](/api/assets/{filename})\n");
                 let mut content = u.get_note_content().to_string();
                 content.push_str(&md);
                 u.set_note_content(content.into());
                 u.set_show_drawing_modal(false);
+                if u.get_view_mode() == 0 {
+                    u.set_view_mode(1);
+                }
+                sync_preview(&u, &st);
                 save_current_note(&u, &mut st);
                 show_toast(&u, &tt, "Schéma enregistré et inséré !");
             }

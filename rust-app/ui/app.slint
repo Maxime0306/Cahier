@@ -60,6 +60,15 @@ export struct SearchHitItem {
     snippet: string,
 }
 
+export struct PreviewBlock {
+    kind: string,
+    text: string,
+    lang: string,
+    image: image,
+    image_filename: string,
+    image_alt: string,
+}
+
 // === PALETTE INTERNE STYLE NOTION ===
 
 struct ThemePalette {
@@ -275,7 +284,13 @@ export component AppWindow inherits Window {
     in property <string> current_title: "Aucune page";
     in property <string> save_status: "";
     in-out property <bool> show_export_menu: false;
+    in-out property <int> view_mode: 1; // 0: Écrire, 1: Split, 2: Lire
+    in property <[PreviewBlock]> preview_blocks: [];
 
+    callback view_mode_changed(int);
+    callback edit_schema_requested(string, string);
+    callback delete_schema_requested(string);
+    callback open_gemini_web_requested();
     callback export_requested(string);
     callback delete_note_requested();
 
@@ -376,6 +391,7 @@ export component AppWindow inherits Window {
     in-out property <bool> draw_grid: true;
     in property <image> drawing_image;
     in-out property <string> draw_caption: "";
+    in-out property <string> draw_text_stamp: "";
 
     callback draw_tool_changed(string);
     callback draw_color_changed(string);
@@ -864,7 +880,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Droite: save_status + Exporter + Prompt Gemini + Supprimer
+                    // Droite: save_status + Vue Écrire/Split/Lire + Exporter + Prompt Gemini + Supprimer
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: end;
@@ -874,6 +890,22 @@ export component AppWindow inherits Window {
                             font-size: 12px;
                             color: root.t.text_faint;
                             vertical-alignment: center;
+                        }
+
+                        if root.has_current_note : Rectangle {
+                            y: 9px;
+                            height: 28px;
+                            border-radius: 6px;
+                            background: root.t.surface_subtle;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            HorizontalLayout {
+                                padding: 2px;
+                                spacing: 2px;
+                                TabPill { label: "Écrire"; active: root.view_mode == 0; theme: root.t; clicked => { root.view_mode = 0; root.view_mode_changed(0); } }
+                                TabPill { label: "Split"; active: root.view_mode == 1; theme: root.t; clicked => { root.view_mode = 1; root.view_mode_changed(1); } }
+                                TabPill { label: "Lire"; active: root.view_mode == 2; theme: root.t; clicked => { root.view_mode = 2; root.view_mode_changed(2); } }
+                            }
                         }
 
                         if root.has_current_note : NotionBtn {
@@ -963,11 +995,11 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     width: 100%;
                     height: 100%;
-                    padding-left: 36px;
-                    padding-right: 36px;
-                    padding-top: 20px;
-                    padding-bottom: 18px;
-                    spacing: 12px;
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    padding-top: 16px;
+                    padding-bottom: 16px;
+                    spacing: 10px;
 
                     // Grand titre LineEdit
                     LineEdit {
@@ -978,77 +1010,69 @@ export component AppWindow inherits Window {
                         edited(val) => { root.note_title_edited(val); }
                     }
 
-                    // Propriétés façon Notion (Matière, Type, Tags)
+                    // Propriétés compactes sur une seule ligne (Matière + Type + Tags)
                     Rectangle {
                         horizontal-stretch: 1;
-                        border-radius: 6px;
+                        border-radius: 7px;
                         background: root.t.surface_subtle;
                         border-width: 1px;
                         border-color: root.t.border;
 
-                        VerticalLayout {
-                            padding: 10px;
-                            spacing: 6px;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 10px;
 
-                            HorizontalLayout {
-                                spacing: 12px;
-                                alignment: start;
-                                Text {
-                                    width: 78px;
-                                    text: "Matière";
-                                    font-size: 12.5px;
-                                    font-weight: 500;
-                                    color: root.t.text_muted;
-                                    vertical-alignment: center;
-                                }
-                                ComboBox {
-                                    width: 220px;
-                                    model: root.subject_options;
-                                    current-index <=> root.note_subject_index;
-                                    selected(val) => { root.note_subject_changed(val); }
-                                }
-                                Text {
-                                    width: 50px;
-                                    text: "Type";
-                                    font-size: 12.5px;
-                                    font-weight: 500;
-                                    color: root.t.text_muted;
-                                    vertical-alignment: center;
-                                }
-                                ComboBox {
-                                    width: 190px;
-                                    model: root.kind_options;
-                                    current-index <=> root.note_kind_index;
-                                    selected(val) => { root.note_kind_changed(val); }
-                                }
-                                Rectangle { horizontal-stretch: 1; }
+                            Text {
+                                text: "Matière";
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: root.t.text_muted;
+                                vertical-alignment: center;
                             }
-
-                            HorizontalLayout {
-                                spacing: 12px;
-                                Text {
-                                    width: 78px;
-                                    text: "Tags";
-                                    font-size: 12.5px;
-                                    font-weight: 500;
-                                    color: root.t.text_muted;
-                                    vertical-alignment: center;
-                                }
-                                LineEdit {
-                                    horizontal-stretch: 1;
-                                    text <=> root.note_tags;
-                                    placeholder-text: "Ajouter des tags séparés par des virgules...";
-                                    font-size: 12.5px;
-                                    edited(val) => { root.note_tags_edited(val); }
-                                }
+                            ComboBox {
+                                width: 170px;
+                                model: root.subject_options;
+                                current-index <=> root.note_subject_index;
+                                selected(val) => { root.note_subject_changed(val); }
+                            }
+                            Text {
+                                text: "Type";
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: root.t.text_muted;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                width: 155px;
+                                model: root.kind_options;
+                                current-index <=> root.note_kind_index;
+                                selected(val) => { root.note_kind_changed(val); }
+                            }
+                            Text {
+                                text: "Tags";
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: root.t.text_muted;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.note_tags;
+                                placeholder-text: "algo, examen, chap2...";
+                                font-size: 12.5px;
+                                edited(val) => { root.note_tags_edited(val); }
                             }
                         }
                     }
 
                     // Barre d'outils formatage + Symboles + Schéma + Correction + Expliquer
                     Rectangle {
+                        horizontal-stretch: 1;
                         height: 38px;
-                        border-radius: 6px;
+                        border-radius: 7px;
                         background: root.t.surface_subtle;
                         border-width: 1px;
                         border-color: root.t.border;
@@ -1063,9 +1087,12 @@ export component AppWindow inherits Window {
                                 alignment: start;
 
                                 NotionBtn { y: 6px; label: "H2"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("h2"); } }
+                                NotionBtn { y: 6px; label: "H3"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("h3"); } }
                                 NotionBtn { y: 6px; label: "Gras"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("bold"); } }
+                                NotionBtn { y: 6px; label: "Citation"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("quote"); } }
                                 NotionBtn { y: 6px; label: "Code"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("code"); } }
-                                NotionBtn { y: 6px; label: "LaTeX"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("math-inline"); } }
+                                NotionBtn { y: 6px; label: "$x$"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("math-inline"); } }
+                                NotionBtn { y: 6px; label: "$$"; compact: true; variant: "subtle"; theme: root.t; clicked => { root.insert_markdown_requested("math-block"); } }
 
                                 Rectangle { y: 9px; width: 1px; height: 20px; background: root.t.border_strong; }
 
@@ -1329,15 +1356,222 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Éditeur Markdown principal
-                    TextEdit {
+                    // Espace Éditeur + Aperçu natif (Écrire / Split / Lire)
+                    HorizontalLayout {
                         horizontal-stretch: 1;
                         vertical-stretch: 1;
-                        text <=> root.note_content;
-                        placeholder-text: "Commencez à écrire votre cours en Markdown...";
-                        font-size: 14px;
-                        wrap: word-wrap;
-                        edited(val) => { root.note_content_edited(val); }
+                        spacing: 14px;
+
+                        // Panneau Éditeur Markdown
+                        if root.view_mode != 2 : Rectangle {
+                            horizontal-stretch: 1;
+                            vertical-stretch: 1;
+                            border-radius: 8px;
+                            background: root.t.surface;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            clip: true;
+
+                            TextEdit {
+                                width: 100%;
+                                height: 100%;
+                                text <=> root.note_content;
+                                placeholder-text: "Commencez à écrire votre cours en Markdown...";
+                                font-size: 14px;
+                                wrap: word-wrap;
+                                edited(val) => { root.note_content_edited(val); }
+                            }
+                        }
+
+                        // Panneau Aperçu natif (titres, code, citations, formules, schémas PNG éditables)
+                        if root.view_mode != 0 : Rectangle {
+                            horizontal-stretch: 1;
+                            vertical-stretch: 1;
+                            border-radius: 8px;
+                            background: root.t.surface_subtle;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            clip: true;
+
+                            sv-preview := ScrollView {
+                                width: 100%;
+                                height: 100%;
+
+                                VerticalLayout {
+                                    width: sv-preview.visible-width;
+                                    padding: 20px;
+                                    spacing: 10px;
+                                    alignment: start;
+
+                                    if root.preview_blocks.length == 0 : Text {
+                                        text: "Aperçu du cours — commencez à écrire pour voir le rendu et vos schémas.";
+                                        font-size: 13px;
+                                        color: root.t.text_faint;
+                                        wrap: word-wrap;
+                                    }
+
+                                    for blk in root.preview_blocks : VerticalLayout {
+                                        spacing: 4px;
+
+                                        if blk.kind == "h1" : Text {
+                                            text: blk.text;
+                                            font-size: 22px;
+                                            font-weight: 700;
+                                            color: root.t.text;
+                                            wrap: word-wrap;
+                                        }
+
+                                        if blk.kind == "h2" : VerticalLayout {
+                                            padding-top: 6px;
+                                            spacing: 4px;
+                                            Text {
+                                                text: blk.text;
+                                                font-size: 17.5px;
+                                                font-weight: 700;
+                                                color: root.t.text;
+                                                wrap: word-wrap;
+                                            }
+                                            Rectangle { height: 1px; background: root.t.border; }
+                                        }
+
+                                        if blk.kind == "h3" : Text {
+                                            text: blk.text;
+                                            font-size: 15px;
+                                            font-weight: 600;
+                                            color: root.t.text;
+                                            wrap: word-wrap;
+                                        }
+
+                                        if blk.kind == "paragraph" : Text {
+                                            text: blk.text;
+                                            font-size: 14px;
+                                            color: root.t.text;
+                                            wrap: word-wrap;
+                                        }
+
+                                        if blk.kind == "list" : HorizontalLayout {
+                                            padding-left: 12px;
+                                            spacing: 8px;
+                                            alignment: start;
+                                            Text { text: "•"; font-size: 14px; font-weight: 700; color: root.t.accent; }
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: blk.text;
+                                                font-size: 14px;
+                                                color: root.t.text;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        if blk.kind == "quote" : Rectangle {
+                                            border-radius: 6px;
+                                            background: root.t.surface;
+                                            border-width: 1px;
+                                            border-color: root.t.border;
+                                            HorizontalLayout {
+                                                Rectangle { width: 4px; background: root.t.accent; }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    padding: 10px;
+                                                    Text {
+                                                        text: blk.text;
+                                                        font-size: 13.5px;
+                                                        color: root.t.text_muted;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if blk.kind == "code" : Rectangle {
+                                            border-radius: 6px;
+                                            background: root.t.code_bg;
+                                            border-width: 1px;
+                                            border-color: root.t.border_strong;
+                                            VerticalLayout {
+                                                padding: 10px;
+                                                spacing: 4px;
+                                                if blk.lang != "" : Text {
+                                                    text: blk.lang;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    color: root.t.accent;
+                                                }
+                                                Text {
+                                                    text: blk.text;
+                                                    font-size: 12.5px;
+                                                    color: root.t.text;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+
+                                        if blk.kind == "math" : Rectangle {
+                                            border-radius: 6px;
+                                            background: root.t.accent_soft;
+                                            VerticalLayout {
+                                                padding: 10px;
+                                                Text {
+                                                    text: blk.text;
+                                                    font-size: 14px;
+                                                    font-weight: 600;
+                                                    color: root.t.text;
+                                                    horizontal-alignment: center;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+
+                                        if blk.kind == "image" : Rectangle {
+                                            border-radius: 8px;
+                                            background: #ffffff;
+                                            border-width: 1px;
+                                            border-color: root.t.border_strong;
+                                            clip: true;
+
+                                            VerticalLayout {
+                                                padding: 8px;
+                                                spacing: 6px;
+
+                                                HorizontalLayout {
+                                                    alignment: space-between;
+                                                    Text {
+                                                        text: blk.image_alt;
+                                                        font-size: 12px;
+                                                        font-weight: 600;
+                                                        color: #555555;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    HorizontalLayout {
+                                                        spacing: 6px;
+                                                        NotionBtn {
+                                                            label: "Modifier";
+                                                            compact: true;
+                                                            variant: "outline";
+                                                            theme: root.t;
+                                                            clicked => { root.edit_schema_requested(blk.image_filename, blk.image_alt); }
+                                                        }
+                                                        NotionBtn {
+                                                            label: "Supprimer";
+                                                            compact: true;
+                                                            variant: "danger";
+                                                            theme: root.t;
+                                                            clicked => { root.delete_schema_requested(blk.image_filename); }
+                                                        }
+                                                    }
+                                                }
+
+                                                Image {
+                                                    height: 240px;
+                                                    source: blk.image;
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1448,10 +1682,20 @@ export component AppWindow inherits Window {
                             color: root.t.text_muted;
                         }
                     }
-                    NotionIconBtn {
-                        icon: "✕";
-                        theme: root.t;
-                        clicked => { root.show_prompt_modal = false; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        NotionBtn {
+                            label: "Ouvrir Gemini ↗";
+                            compact: true;
+                            variant: "outline";
+                            theme: root.t;
+                            clicked => { root.open_gemini_web_requested(); }
+                        }
+                        NotionIconBtn {
+                            icon: "✕";
+                            theme: root.t;
+                            clicked => { root.show_prompt_modal = false; }
+                        }
                     }
                 }
 
@@ -1839,6 +2083,7 @@ export component AppWindow inherits Window {
                                     { id: "line", label: "Ligne" },
                                     { id: "rect", label: "Rect" },
                                     { id: "ellipse", label: "Cercle" },
+                                    { id: "text", label: "Texte" },
                                     { id: "eraser", label: "Gomme" },
                                 ] : NotionBtn {
                                     label: tool_item.label;
@@ -1920,6 +2165,22 @@ export component AppWindow inherits Window {
                                 text: "Grille";
                                 checked <=> root.draw_grid;
                                 toggled => { root.draw_grid_changed(root.draw_grid); }
+                            }
+                        }
+
+                        if root.draw_tool == "text" : HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Label :";
+                                font-size: 12px;
+                                color: root.t.text_muted;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.draw_text_stamp;
+                                placeholder-text: "Tapez votre texte ici, puis cliquez sur le schéma pour le placer...";
+                                font-size: 12.5px;
                             }
                         }
                     }
