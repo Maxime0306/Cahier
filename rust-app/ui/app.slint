@@ -1,5 +1,5 @@
 import { ScrollView, LineEdit, TextEdit, CheckBox, ComboBox, Slider, Palette } from "std-widgets.slint";
-import { ApplePalette, ThemeHelper, AppleBtn, AppleIconBtn, AppleSegment } from "theme.slint";
+import { ApplePalette, ThemeHelper, AppleBtn, AppleIconBtn, AppleSegment, FolderIcon, NoteKindIcon, SearchIcon } from "theme.slint";
 import {
     SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData,
     PreviewBlock, LinkItem, OutlineItem, CommandItem,
@@ -687,18 +687,18 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     spacing: 6px;
                     Rectangle {
-                        height: 28px;
-                        border-radius: 8px;
+                        height: 32px;
+                        border-radius: 10px;
                         background: root.t.bg;
                         border-width: 1px;
                         border-color: root.t.border;
                         HorizontalLayout {
-                            padding: 2px;
+                            padding: 3px;
                             spacing: 2px;
-                            AppleSegment { horizontal-stretch: 1; label: "Tous"; active: root.filter_kind_index == 0; theme: root.t; clicked => { root.set_filter_kind_requested(0); } }
-                            AppleSegment { horizontal-stretch: 1; label: "Cours"; active: root.filter_kind_index == 1; theme: root.t; clicked => { root.set_filter_kind_requested(1); } }
-                            AppleSegment { horizontal-stretch: 1; label: "Fiche"; active: root.filter_kind_index == 2; theme: root.t; clicked => { root.set_filter_kind_requested(2); } }
-                            AppleSegment { horizontal-stretch: 1; label: "Exos"; active: root.filter_kind_index == 3; theme: root.t; clicked => { root.set_filter_kind_requested(3); } }
+                            AppleSegment { horizontal-stretch: 1; tight: true; label: "Tous"; active: root.filter_kind_index == 0; theme: root.t; clicked => { root.set_filter_kind_requested(0); } }
+                            AppleSegment { horizontal-stretch: 1; tight: true; label: "Cours"; active: root.filter_kind_index == 1; theme: root.t; clicked => { root.set_filter_kind_requested(1); } }
+                            AppleSegment { horizontal-stretch: 1; tight: true; label: "Fiche"; active: root.filter_kind_index == 2; theme: root.t; clicked => { root.set_filter_kind_requested(2); } }
+                            AppleSegment { horizontal-stretch: 1; tight: true; label: "Exos"; active: root.filter_kind_index == 3; theme: root.t; clicked => { root.set_filter_kind_requested(3); } }
                         }
                     }
 
@@ -772,18 +772,25 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 6px;
                                     alignment: start;
-                                    Text { text: entry.collapsed ? "▸" : "▾"; font-size: 11px; color: root.t.text_muted; vertical-alignment: center; }
-                                    Text { text: entry.subject; font-size: 12.5px; font-weight: 600; color: root.t.text_secondary; vertical-alignment: center; overflow: elide; }
+                                    Text { text: entry.collapsed ? "▸" : "▾"; font-size: 10px; color: root.t.text_muted; vertical-alignment: center; }
+                                    FolderIcon {
+                                        y: 6.5px;
+                                        tint: root.t.accent;
+                                        open: !entry.collapsed;
+                                    }
+                                    Text { text: entry.subject; font-size: 12.5px; font-weight: 600; color: root.t.text; vertical-alignment: center; overflow: elide; }
                                 }
                                 HorizontalLayout {
                                     spacing: 2px;
                                     AppleIconBtn {
+                                        y: 3px;
                                         icon: "✎";
                                         size: 22px;
                                         theme: root.t;
                                         clicked => { root.open_subject_manager_requested(entry.subject); }
                                     }
                                     AppleIconBtn {
+                                        y: 3px;
                                         icon: "+";
                                         size: 22px;
                                         theme: root.t;
@@ -793,16 +800,17 @@ export component AppWindow inherits Window {
                             }
 
                             if !entry.is_subject : HorizontalLayout {
-                                padding-left: 18px;
-                                padding-right: 10px;
-                                spacing: 8px;
+                                padding-left: 16px;
+                                padding-right: 8px;
+                                spacing: 7px;
                                 alignment: start;
 
-                                Text {
-                                    text: entry.kind == "fiche" ? "◈" : (entry.kind == "exercices" ? "✎" : "▪");
-                                    font-size: 11px;
-                                    color: (entry.active && root.active_screen == 1) ? root.t.accent : root.t.text_muted;
-                                    vertical-alignment: center;
+                                NoteKindIcon {
+                                    y: 8px;
+                                    kind: entry.kind;
+                                    tint: (entry.active && root.active_screen == 1)
+                                        ? root.t.accent
+                                        : (entry.kind == "fiche" ? root.t.accent : root.t.text_secondary);
                                 }
 
                                 Text {
@@ -813,6 +821,26 @@ export component AppWindow inherits Window {
                                     color: (entry.active && root.active_screen == 1) ? root.t.accent : root.t.text;
                                     vertical-alignment: center;
                                     overflow: elide;
+                                }
+
+                                if entry.kind == "fiche" || entry.kind == "exercices" : Rectangle {
+                                    y: 7px;
+                                    height: 18px;
+                                    border-radius: 5px;
+                                    background: entry.kind == "fiche" ? root.t.accent_soft : root.t.bg;
+                                    border-width: 1px;
+                                    border-color: entry.kind == "fiche" ? root.t.accent : root.t.border;
+                                    HorizontalLayout {
+                                        padding-left: 5px;
+                                        padding-right: 5px;
+                                        Text {
+                                            text: entry.kind == "fiche" ? "Fiche" : "TD";
+                                            font-size: 9.5px;
+                                            font-weight: 600;
+                                            color: entry.kind == "fiche" ? root.t.accent : root.t.text_secondary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
 
                                 if entry.pinned : Text {
@@ -928,6 +956,7 @@ export component AppWindow inherits Window {
                                 }
 
                                 AppleIconBtn {
+                                    y: 5px;
                                     icon: "×";
                                     size: 20px;
                                     theme: root.t;
@@ -938,7 +967,7 @@ export component AppWindow inherits Window {
 
                         AppleIconBtn {
                             icon: "+";
-                            size: 28px;
+                            size: 30px;
                             theme: root.t;
                             clicked => { root.new_note_requested(); }
                         }
@@ -1161,6 +1190,7 @@ export component AppWindow inherits Window {
                                 Text { text: "Matière"; font-size: 12.5px; color: root.t.text_secondary; vertical-alignment: center; }
                                 ComboBox {
                                     width: 165px;
+                                    height: 32px;
                                     model: root.subject_options;
                                     current-index <=> root.note_subject_index;
                                     selected(val) => { root.note_subject_changed(val); }
@@ -1168,6 +1198,7 @@ export component AppWindow inherits Window {
                                 Text { text: "Type"; font-size: 12.5px; color: root.t.text_secondary; vertical-alignment: center; }
                                 ComboBox {
                                     width: 155px;
+                                    height: 32px;
                                     model: root.kind_options;
                                     current-index <=> root.note_kind_index;
                                     selected(val) => { root.note_kind_changed(val); }
@@ -1175,6 +1206,7 @@ export component AppWindow inherits Window {
                                 Text { text: "Tags"; font-size: 12.5px; color: root.t.text_secondary; vertical-alignment: center; }
                                 LineEdit {
                                     horizontal-stretch: 1;
+                                    height: 32px;
                                     text <=> root.note_tags;
                                     placeholder-text: "algo, examen, chap2...";
                                     font-size: 13px;
@@ -1257,16 +1289,28 @@ export component AppWindow inherits Window {
                                     spacing: 6px;
                                     alignment: end;
 
-                                    AppleIconBtn {
+                                    Rectangle {
                                         y: 5px;
-                                        icon: "⌕";
-                                        active: root.show_find_bar;
-                                        theme: root.t;
-                                        clicked => { root.show_find_bar = !root.show_find_bar; }
+                                        width: 30px;
+                                        height: 30px;
+                                        border-radius: 10px;
+                                        background: root.show_find_bar
+                                            ? root.t.accent_soft
+                                            : (find-ta.pressed ? root.t.pressed : (find-ta.has-hover ? root.t.hover : transparent));
+                                        find-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.show_find_bar = !root.show_find_bar; }
+                                        }
+                                        SearchIcon {
+                                            x: 7.5px;
+                                            y: 7.5px;
+                                            tint: root.show_find_bar ? root.t.accent : root.t.text_secondary;
+                                        }
                                     }
                                     ComboBox {
+                                        y: 5px;
                                         width: 68px;
-                                        height: 28px;
+                                        height: 30px;
                                         model: root.grammar_lang_options;
                                         current-index <=> root.grammar_lang_index;
                                         selected(val) => { root.grammar_lang_changed(val); }
@@ -1439,6 +1483,8 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
+                                padding-top: 7px;
+                                padding-bottom: 7px;
                                 spacing: 8px;
                                 alignment: start;
                                 LineEdit {
@@ -1462,7 +1508,7 @@ export component AppWindow inherits Window {
                                 }
                                 AppleBtn { label: "Remplacer"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.replace_one_requested(); } }
                                 AppleBtn { label: "Tout"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.replace_all_requested(); } }
-                                AppleIconBtn { icon: "✕"; size: 26px; theme: root.t; clicked => { root.show_find_bar = false; } }
+                                AppleIconBtn { y: 2px; icon: "✕"; size: 26px; theme: root.t; clicked => { root.show_find_bar = false; } }
                             }
                         }
 

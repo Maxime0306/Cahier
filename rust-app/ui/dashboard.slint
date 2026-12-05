@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { ApplePalette, AppleBtn } from "theme.slint";
+import { ApplePalette, AppleBtn, NoteKindIcon } from "theme.slint";
 import { RecentNoteCard } from "types.slint";
 
 // === ACCUEIL MINIMALISTE APPLE HIG (MOINS D'INFOS, CLAIR, AÉRÉ) ===
@@ -139,12 +139,17 @@ export component AppleHome inherits Rectangle {
 
                                 HorizontalLayout {
                                     alignment: space-between;
-                                    Text {
-                                        text: note.title;
-                                        font-size: 15px;
-                                        font-weight: 600;
-                                        color: root.theme.text;
-                                        overflow: elide;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        NoteKindIcon { y: 2px; kind: note.kind; tint: root.theme.accent; }
+                                        Text {
+                                            text: note.title;
+                                            font-size: 15px;
+                                            font-weight: 600;
+                                            color: root.theme.text;
+                                            overflow: elide;
+                                        }
                                     }
                                     Text {
                                         text: note.subject;
@@ -211,12 +216,17 @@ export component AppleHome inherits Rectangle {
 
                                 HorizontalLayout {
                                     alignment: space-between;
-                                    Text {
-                                        text: note.title;
-                                        font-size: 15px;
-                                        font-weight: 600;
-                                        color: root.theme.text;
-                                        overflow: elide;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        NoteKindIcon { y: 2px; kind: note.kind; tint: note.kind == "fiche" ? root.theme.accent : root.theme.text_secondary; }
+                                        Text {
+                                            text: note.title;
+                                            font-size: 15px;
+                                            font-weight: 600;
+                                            color: root.theme.text;
+                                            overflow: elide;
+                                        }
                                     }
                                     Text {
                                         text: note.subject;

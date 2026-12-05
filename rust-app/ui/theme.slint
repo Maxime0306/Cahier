@@ -172,6 +172,7 @@ export component AppleSegment inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     in property <ApplePalette> theme;
+    in property <bool> tight: false;
     callback clicked();
 
     height: 26px;
@@ -188,15 +189,123 @@ export component AppleSegment inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: root.tight ? 4px : 12px;
+        padding-right: root.tight ? 4px : 12px;
         alignment: center;
         Text {
             text: root.label;
-            font-size: 12px;
+            font-size: root.tight ? 11.5px : 12px;
             font-weight: root.active ? 600 : 500;
             color: root.active ? root.theme.text : root.theme.text_secondary;
             vertical-alignment: center;
+            horizontal-alignment: center;
         }
+    }
+}
+
+// === ICÔNES VECTORIELLES SF-STYLE (MATIÈRE, COURS, FICHE, EXOS, RECHERCHE) ===
+
+export component FolderIcon inherits Rectangle {
+    in property <color> tint;
+    in property <bool> open: false;
+    width: 15px;
+    height: 15px;
+    background: transparent;
+
+    Path {
+        width: 15px;
+        height: 15px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.tint;
+        stroke-width: 1.4px;
+        fill: root.open ? root.tint.with-alpha(0.18) : root.tint.with-alpha(0.10);
+        commands: "M 1.5 4.2 C 1.5 3.1 2.4 2.2 3.5 2.2 L 6.3 2.2 L 7.8 3.8 L 12.5 3.8 C 13.6 3.8 14.5 4.7 14.5 5.8 L 14.5 12.0 C 14.5 13.1 13.6 14.0 12.5 14.0 L 3.5 14.0 C 2.4 14.0 1.5 13.1 1.5 12.0 Z";
+    }
+}
+
+export component NoteKindIcon inherits Rectangle {
+    in property <string> kind: "cours"; // "cours" | "fiche" | "exercices" | "autre"
+    in property <color> tint;
+    width: 16px;
+    height: 16px;
+    background: transparent;
+
+    // Cours : Livre ouvert (Book)
+    if root.kind == "cours" : Path {
+        width: 16px;
+        height: 16px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.tint;
+        stroke-width: 1.4px;
+        fill: transparent;
+        commands: "M 2 3.5 C 4 2.8 6.2 3.1 8 4.4 C 9.8 3.1 12 2.8 14 3.5 L 14 12.5 C 12 11.8 9.8 12.1 8 13.4 C 6.2 12.1 4 11.8 2 12.5 Z M 8 4.4 L 8 13.4";
+    }
+
+    // Fiche de révision : Marque-page / Carte mémoire (Bookmark)
+    if root.kind == "fiche" : Path {
+        width: 16px;
+        height: 16px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.tint;
+        stroke-width: 1.4px;
+        fill: root.tint.with-alpha(0.18);
+        commands: "M 4 2.2 L 12 2.2 C 12.6 2.2 13 2.6 13 3.2 L 13 13.8 L 8 10.6 L 3 13.8 L 3 3.2 C 3 2.6 3.4 2.2 4 2.2 Z";
+    }
+
+    // Exercices / TD : Case cochée / Checklist
+    if root.kind == "exercices" : Path {
+        width: 16px;
+        height: 16px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.tint;
+        stroke-width: 1.4px;
+        fill: transparent;
+        commands: "M 2.5 3.5 C 2.5 2.7 3.2 2 4 2 L 12 2 C 12.8 2 13.5 2.7 13.5 3.5 L 13.5 12.5 C 13.5 13.3 12.8 14 12 14 L 4 14 C 3.2 14 2.5 13.3 2.5 12.5 Z M 5.2 8.2 L 7.2 10.2 L 11.0 5.8";
+    }
+
+    // Autre : Page simple
+    if root.kind != "cours" && root.kind != "fiche" && root.kind != "exercices" : Path {
+        width: 16px;
+        height: 16px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.tint;
+        stroke-width: 1.4px;
+        fill: transparent;
+        commands: "M 3.5 2 L 9.5 2 L 13 5.5 L 13 14 L 3.5 14 Z M 9.5 2 L 9.5 5.5 L 13 5.5";
+    }
+}
+
+export component SearchIcon inherits Rectangle {
+    in property <color> tint;
+    width: 15px;
+    height: 15px;
+    background: transparent;
+
+    Path {
+        width: 15px;
+        height: 15px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        fill: transparent;
+        commands: "M 7 2.5 A 4.5 4.5 0 1 0 7 11.5 A 4.5 4.5 0 1 0 7 2.5 Z M 10.4 10.4 L 14 14";
     }
 }
