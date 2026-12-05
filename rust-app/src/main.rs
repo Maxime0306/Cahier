@@ -716,6 +716,8 @@ fn empty_preview_block() -> PreviewBlock {
     PreviewBlock {
         kind: "".into(),
         text: "".into(),
+        bold_prefix: "".into(),
+        italic: false,
         lang: "".into(),
         image: SlintImage::default(),
         image_filename: "".into(),
@@ -732,10 +734,282 @@ fn empty_preview_block() -> PreviewBlock {
     }
 }
 
+fn to_superscript(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        let mapped = match ch {
+            '0' => '⁰', '1' => '¹', '2' => '²', '3' => '³', '4' => '⁴',
+            '5' => '⁵', '6' => '⁶', '7' => '⁷', '8' => '⁸', '9' => '⁹',
+            '+' => '⁺', '-' => '⁻', '=' => '⁼', '(' => '⁽', ')' => '⁾',
+            'n' => 'ⁿ', 'i' => 'ⁱ', 'm' => 'ᵐ', 'k' => 'ᵏ', 'T' => 'ᵀ',
+            't' => 'ᵗ', 'x' => 'ˣ', 'p' => 'ᵖ',
+            _ => return format!("^({s})"),
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+fn to_subscript(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        let mapped = match ch {
+            '0' => '₀', '1' => '₁', '2' => '₂', '3' => '₃', '4' => '₄',
+            '5' => '₅', '6' => '₆', '7' => '₇', '8' => '₈', '9' => '₉',
+            '+' => '₊', '-' => '₋', '=' => '₌', '(' => '₍', ')' => '₎',
+            'i' => 'ᵢ', 'j' => 'ⱼ', 'k' => 'ₖ', 'n' => 'ₙ', 'm' => 'ₘ',
+            'a' => 'ₐ', 'e' => 'ₑ', 'o' => 'ₒ', 'x' => 'ₓ', 'p' => 'ₚ',
+            'r' => 'ᵣ', 's' => 'ₛ', 't' => 'ₜ', 'u' => 'ᵤ', 'v' => 'ᵥ',
+            _ => return format!("_{s}"),
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+fn prettify_latex(expr: &str) -> String {
+    let mut s = expr.trim().to_string();
+
+    // Matrices \begin{pmatrix} ... \end{pmatrix} / bmatrix / vmatrix
+    if let Ok(mat_re) = Regex::new(r"(?s)\\begin\{([pbvV]?)matrix\}(.*?)\\end\{[pbvV]?matrix\}") {
+        s = mat_re
+            .replace_all(&s, |caps: &regex::Captures<'_>| {
+                let kind = caps.get(1).map_or("", |m| m.as_str());
+                let body = caps.get(2).map_or("", |m| m.as_str()).trim();
+                let (l, r) = match kind {
+                    "v" => ("|", "|"),
+                    "V" => ("‖", "‖"),
+                    "b" => ("[", "]"),
+                    _ => ("(", ")"),
+                };
+                let rows: Vec<String> = body
+                    .split(r"\\")
+                    .map(|row| {
+                        row.split('&')
+                            .map(|cell| cell.trim())
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    })
+                    .filter(|r| !r.is_empty())
+                    .collect();
+                if rows.len() <= 1 {
+                    format!("{l} {} {r}", rows.join(" ; "))
+                } else {
+                    format!("{l} {} {r}", rows.join("  |  "))
+                }
+            })
+            .into_owned();
+    }
+
+    // \text{...}, \mathrm{...}, \operatorname{...}, \mathbf{...}
+    if let Ok(re) = Regex::new(r"\\(?:text|mathrm|operatorname|mathbf|textbf|mathit)\{([^{}]*)\}") {
+        s = re.replace_all(&s, "$1").into_owned();
+    }
+
+    // \mathbb{R}, \mathbb{N}, ...
+    if let Ok(re) = Regex::new(r"\\mathbb\{([A-Za-z])\}") {
+        s = re
+            .replace_all(&s, |c: &regex::Captures<'_>| match c.get(1).map_or("", |m| m.as_str()) {
+                "R" => "ℝ".to_string(),
+                "N" => "ℕ".to_string(),
+                "Z" => "ℤ".to_string(),
+                "Q" => "ℚ".to_string(),
+                "C" => "ℂ".to_string(),
+                "K" => "𝕂".to_string(),
+                other => other.to_string(),
+            })
+            .into_owned();
+    }
+
+    // \mathcal{B}, \mathcal{C}, ...
+    if let Ok(re) = Regex::new(r"\\mathcal\{([A-Za-z])\}") {
+        s = re
+            .replace_all(&s, |c: &regex::Captures<'_>| match c.get(1).map_or("", |m| m.as_str()) {
+                "B" => "ℬ".to_string(),
+                "C" => "𝒞".to_string(),
+                "E" => "ℰ".to_string(),
+                "F" => "ℱ".to_string(),
+                "L" => "ℒ".to_string(),
+                "M" => "ℳ".to_string(),
+                "P" => "𝒫".to_string(),
+                other => other.to_string(),
+            })
+            .into_owned();
+    }
+
+    // \vec{x}, \overline{x}, \hat{x}, \sqrt{x}, \frac{a}{b}
+    if let Ok(re) = Regex::new(r"\\vec\{([^{}]+)\}") {
+        s = re.replace_all(&s, "$1⃗").into_owned();
+    }
+    if let Ok(re) = Regex::new(r"\\overline\{([^{}]+)\}") {
+        s = re.replace_all(&s, "$1̄").into_owned();
+    }
+    if let Ok(re) = Regex::new(r"\\sqrt\{([^{}]+)\}") {
+        s = re.replace_all(&s, "√($1)").into_owned();
+    }
+    if let Ok(re) = Regex::new(r"\\frac\{([^{}]+)\}\{([^{}]+)\}") {
+        s = re.replace_all(&s, "($1)/($2)").into_owned();
+    }
+
+    // Commandes LaTeX -> Unicode (les plus longues d'abord)
+    let replacements: &[(&str, &str)] = &[
+        (r"\Longleftrightarrow", "⇔"),
+        (r"\Leftrightarrow", "⇔"),
+        (r"\leftrightarrow", "↔"),
+        (r"\Longrightarrow", "⇒"),
+        (r"\Rightarrow", "⇒"),
+        (r"\rightarrow", "→"),
+        (r"\leftarrow", "←"),
+        (r"\mapsto", "↦"),
+        (r"\subseteq", "⊆"),
+        (r"\supseteq", "⊇"),
+        (r"\subset", "⊂"),
+        (r"\supset", "⊃"),
+        (r"\emptyset", "∅"),
+        (r"\varnothing", "∅"),
+        (r"\setminus", "∖"),
+        (r"\varepsilon", "ε"),
+        (r"\epsilon", "ε"),
+        (r"\varphi", "φ"),
+        (r"\heartsuit", "♥"),
+        (r"\spadesuit", "♠"),
+        (r"\diamondsuit", "♦"),
+        (r"\clubsuit", "♣"),
+        (r"\forall", "∀"),
+        (r"\exists", "∃"),
+        (r"\nexists", "∄"),
+        (r"\notin", "∉"),
+        (r"\approx", "≈"),
+        (r"\equiv", "≡"),
+        (r"\times", "×"),
+        (r"\cdot", "·"),
+        (r"\infty", "∞"),
+        (r"\partial", "∂"),
+        (r"\nabla", "∇"),
+        (r"\alpha", "α"),
+        (r"\beta", "β"),
+        (r"\gamma", "γ"),
+        (r"\delta", "δ"),
+        (r"\theta", "θ"),
+        (r"\lambda", "λ"),
+        (r"\sigma", "σ"),
+        (r"\omega", "ω"),
+        (r"\Delta", "Δ"),
+        (r"\Sigma", "Σ"),
+        (r"\Omega", "Ω"),
+        (r"\Theta", "Θ"),
+        (r"\Gamma", "Γ"),
+        (r"\Lambda", "Λ"),
+        (r"\neq", "≠"),
+        (r"\leq", "≤"),
+        (r"\geq", "≥"),
+        (r"\iff", "⇔"),
+        (r"\neg", "¬"),
+        (r"\land", "∧"),
+        (r"\lor", "∨"),
+        (r"\cup", "∪"),
+        (r"\cap", "∩"),
+        (r"\sum", "∑"),
+        (r"\prod", "∏"),
+        (r"\int", "∫"),
+        (r"\det", "det"),
+        (r"\ker", "Ker"),
+        (r"\dim", "dim"),
+        (r"\lim", "lim"),
+        (r"\log", "log"),
+        (r"\ln", "ln"),
+        (r"\sin", "sin"),
+        (r"\cos", "cos"),
+        (r"\tan", "tan"),
+        (r"\pm", "±"),
+        (r"\to", "→"),
+        (r"\in", "∈"),
+        (r"\le", "≤"),
+        (r"\ge", "≥"),
+        (r"\mu", "μ"),
+        (r"\pi", "π"),
+        (r"\rho", "ρ"),
+        (r"\tau", "τ"),
+        (r"\phi", "φ"),
+        (r"\left", ""),
+        (r"\right", ""),
+        (r"\,", " "),
+        (r"\;", " "),
+        (r"\!", ""),
+        (r"\{", "{"),
+        (r"\}", "}"),
+    ];
+    for (pat, rep) in replacements {
+        s = s.replace(pat, rep);
+    }
+
+    // Exposants ^{...} et ^x
+    if let Ok(re) = Regex::new(r"\^\{([^{}]+)\}") {
+        s = re
+            .replace_all(&s, |c: &regex::Captures<'_>| to_superscript(&c[1]))
+            .into_owned();
+    }
+    if let Ok(re) = Regex::new(r"\^([0-9a-zA-Z])") {
+        s = re
+            .replace_all(&s, |c: &regex::Captures<'_>| to_superscript(&c[1]))
+            .into_owned();
+    }
+    // Indices _{...} et _x
+    if let Ok(re) = Regex::new(r"_\{([^{}]+)\}") {
+        s = re
+            .replace_all(&s, |c: &regex::Captures<'_>| to_subscript(&c[1]))
+            .into_owned();
+    }
+    if let Ok(re) = Regex::new(r"_([0-9a-z])") {
+        s = re
+            .replace_all(&s, |c: &regex::Captures<'_>| to_subscript(&c[1]))
+            .into_owned();
+    }
+
+    // Nettoyer espaces multiples
+    if let Ok(re) = Regex::new(r"[ \t]{2,}") {
+        s = re.replace_all(&s, " ").into_owned();
+    }
+    s.trim().to_string()
+}
+
+fn format_md_inline(raw: &str) -> String {
+    // 1. Remplacer les formules LaTeX inline $...$
+    let mut s = raw.to_string();
+    if let Ok(math_re) = Regex::new(r"\$([^$\n]+?)\$") {
+        s = math_re
+            .replace_all(&s, |c: &regex::Captures<'_>| prettify_latex(&c[1]))
+            .into_owned();
+    }
+    // 2. Nettoyer **gras**, *italique*, `code`
+    if let Ok(re) = Regex::new(r"\*\*(.+?)\*\*") {
+        s = re.replace_all(&s, "$1").into_owned();
+    }
+    if let Ok(re) = Regex::new(r"\*([^*\n]+?)\*") {
+        s = re.replace_all(&s, "$1").into_owned();
+    }
+    if let Ok(re) = Regex::new(r"`([^`\n]+?)`") {
+        s = re.replace_all(&s, "$1").into_owned();
+    }
+    s.trim().to_string()
+}
+
+fn split_bold_lead(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("**") {
+        if let Some(end) = rest.find("**") {
+            let lead = format_md_inline(&rest[..end]);
+            let tail = format_md_inline(&rest[end + 2..]);
+            return (lead, tail);
+        }
+    }
+    (String::new(), format_md_inline(trimmed))
+}
+
 fn parse_table_row_ui(line: &str) -> Vec<SharedString> {
     line.trim_matches('|')
         .split('|')
-        .map(|c| c.trim().replace("**", "").into())
+        .map(|c| format_md_inline(c.trim()).into())
         .collect()
 }
 
@@ -745,6 +1019,8 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
     let img_re = Regex::new(r"^!\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp|svg))(?:\?[^)]*)?\)$").unwrap();
     let audio_re = Regex::new(r"^\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:wav|ogg|mp3|m4a))(?:\?[^)]*)?\)$").unwrap();
     let chk_re = Regex::new(r"^[-*+]\s+\[([ xX])\]\s+(.*)$").unwrap();
+    let ord_list_re = Regex::new(r"^(\d+\.)\s+(.*)$").unwrap();
+    let hr_re = Regex::new(r"^(?:-{3,}|\*{3,}|_{3,})$").unwrap();
     let tbl_sep_re = Regex::new(r"^\|[\s:\-|]+\|$").unwrap();
     let callout_re = Regex::new(r"^\[!([A-Za-zÀ-ÖØ-öø-ÿ_]+)\]\s*(.*)$").unwrap();
 
@@ -758,6 +1034,15 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
     while i < lines.len() {
         let line = lines[i].trim();
         if line.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Séparateur horizontal --- / *** / ___
+        if hr_re.is_match(line) {
+            let mut blk = empty_preview_block();
+            blk.kind = "hr".into();
+            blocks.push(blk);
             i += 1;
             continue;
         }
@@ -820,7 +1105,7 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             i += 1;
             let mut blk = empty_preview_block();
             blk.kind = "math".into();
-            blk.text = math_text.into();
+            blk.text = prettify_latex(&math_text).into();
             blocks.push(blk);
             continue;
         }
@@ -879,10 +1164,20 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             continue;
         }
 
-        // Titres
-        if let Some(t) = line.strip_prefix("### ").or_else(|| line.strip_prefix("#### ")) {
-            let clean = t.trim();
-            outline.push(OutlineItem { level: 3, title: clean.into() });
+        // Titres #, ##, ###, ####
+        if let Some(t) = line.strip_prefix("#### ") {
+            let clean = format_md_inline(t);
+            outline.push(OutlineItem { level: 3, title: clean.as_str().into() });
+            let mut blk = empty_preview_block();
+            blk.kind = "h4".into();
+            blk.text = clean.into();
+            blocks.push(blk);
+            i += 1;
+            continue;
+        }
+        if let Some(t) = line.strip_prefix("### ") {
+            let clean = format_md_inline(t);
+            outline.push(OutlineItem { level: 3, title: clean.as_str().into() });
             let mut blk = empty_preview_block();
             blk.kind = "h3".into();
             blk.text = clean.into();
@@ -891,8 +1186,8 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             continue;
         }
         if let Some(t) = line.strip_prefix("## ") {
-            let clean = t.trim();
-            outline.push(OutlineItem { level: 2, title: clean.into() });
+            let clean = format_md_inline(t);
+            outline.push(OutlineItem { level: 2, title: clean.as_str().into() });
             let mut blk = empty_preview_block();
             blk.kind = "h2".into();
             blk.text = clean.into();
@@ -901,8 +1196,8 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             continue;
         }
         if let Some(t) = line.strip_prefix("# ") {
-            let clean = t.trim();
-            outline.push(OutlineItem { level: 1, title: clean.into() });
+            let clean = format_md_inline(t);
+            outline.push(OutlineItem { level: 1, title: clean.as_str().into() });
             let mut blk = empty_preview_block();
             blk.kind = "h1".into();
             blk.text = clean.into();
@@ -934,15 +1229,15 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
                     let mut blk = empty_preview_block();
                     blk.kind = "callout".into();
                     blk.callout_type = norm_type.into();
-                    blk.callout_title = if title.is_empty() { norm_type } else { title }.into();
-                    blk.text = q_lines[1..].join("\n").replace("**", "").into();
+                    blk.callout_title = if title.is_empty() { norm_type.to_string() } else { format_md_inline(title) }.into();
+                    blk.text = format_md_inline(&q_lines[1..].join("\n")).into();
                     blocks.push(blk);
                     continue;
                 }
             }
             let mut blk = empty_preview_block();
             blk.kind = "quote".into();
-            blk.text = q_lines.join("\n").into();
+            blk.text = format_md_inline(&q_lines.join("\n")).into();
             blocks.push(blk);
             continue;
         }
@@ -950,7 +1245,7 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
         // Cases à cocher interactives - [ ] / - [x]
         if let Some(caps) = chk_re.captures(line) {
             let checked = caps.get(1).map_or(" ", |m| m.as_str()).eq_ignore_ascii_case("x");
-            let txt = caps.get(2).map_or("", |m| m.as_str()).trim().replace("**", "");
+            let txt = format_md_inline(caps.get(2).map_or("", |m| m.as_str()));
             let mut blk = empty_preview_block();
             blk.kind = "checkbox".into();
             blk.checked = checked;
@@ -961,20 +1256,48 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             continue;
         }
 
-        // Liste
-        if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        // Liste numérotée 1. / 2.
+        if let Some(caps) = ord_list_re.captures(line) {
+            let num = caps.get(1).map_or("•", |m| m.as_str());
+            let body = caps.get(2).map_or("", |m| m.as_str());
+            let (lead, tail) = split_bold_lead(body);
             let mut blk = empty_preview_block();
             blk.kind = "list".into();
-            blk.text = item.trim().replace("**", "").into();
+            blk.lang = num.into();
+            blk.bold_prefix = lead.into();
+            blk.text = tail.into();
             blocks.push(blk);
             i += 1;
             continue;
         }
 
-        // Paragraphe
+        // Liste à puces - / *
+        if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            let (lead, tail) = split_bold_lead(item);
+            let mut blk = empty_preview_block();
+            blk.kind = "list".into();
+            blk.bold_prefix = lead.into();
+            blk.text = tail.into();
+            blocks.push(blk);
+            i += 1;
+            continue;
+        }
+
+        // Paragraphe (gère l'italique *...*, le gras en tête **...**, et les formules LaTeX inline)
+        let is_pure_italic = line.starts_with('*')
+            && line.ends_with('*')
+            && !line.starts_with("**")
+            && line.len() > 2;
+        let (lead, tail) = if is_pure_italic {
+            (String::new(), format_md_inline(&line[1..line.len() - 1]))
+        } else {
+            split_bold_lead(line)
+        };
         let mut blk = empty_preview_block();
         blk.kind = "paragraph".into();
-        blk.text = line.replace("**", "").into();
+        blk.italic = is_pure_italic;
+        blk.bold_prefix = lead.into();
+        blk.text = tail.into();
         blocks.push(blk);
         i += 1;
     }

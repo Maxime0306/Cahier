@@ -1581,16 +1581,39 @@ export component AppWindow inherits Window {
                                                     Rectangle { height: 1px; background: root.t.border; }
                                                 }
 
-                                                if blk.kind == "h3" : Text { text: blk.text; font-size: 15px; font-weight: 600; color: root.t.text; wrap: word-wrap; }
+                                                if blk.kind == "h3" : Text { text: blk.text; font-size: 15.5px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
 
-                                                if blk.kind == "paragraph" : Text { text: blk.text; font-size: root.editor_font_size * 1px; color: root.t.text; wrap: word-wrap; }
+                                                if blk.kind == "h4" : Text { text: blk.text; font-size: 14px; font-weight: 700; color: root.t.accent; wrap: word-wrap; }
+
+                                                if blk.kind == "hr" : VerticalLayout {
+                                                    padding-top: 6px;
+                                                    padding-bottom: 6px;
+                                                    Rectangle { height: 1px; background: root.t.border; }
+                                                }
+
+                                                if blk.kind == "paragraph" : VerticalLayout {
+                                                    spacing: 2px;
+                                                    if blk.bold_prefix != "" : Text { text: blk.bold_prefix; font-size: root.editor_font_size * 1px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
+                                                    if blk.text != "" : Text {
+                                                        text: blk.text;
+                                                        font-size: root.editor_font_size * 1px;
+                                                        font-italic: blk.italic;
+                                                        color: blk.italic ? root.t.text_secondary : root.t.text;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
 
                                                 if blk.kind == "list" : HorizontalLayout {
                                                     padding-left: 12px;
                                                     spacing: 8px;
                                                     alignment: start;
-                                                    Text { text: "•"; font-size: 14px; font-weight: 700; color: root.t.accent; }
-                                                    Text { horizontal-stretch: 1; text: blk.text; font-size: root.editor_font_size * 1px; color: root.t.text; wrap: word-wrap; }
+                                                    Text { text: blk.lang != "" ? blk.lang : "•"; font-size: 14px; font-weight: 700; color: root.t.accent; }
+                                                    VerticalLayout {
+                                                        horizontal-stretch: 1;
+                                                        spacing: 2px;
+                                                        if blk.bold_prefix != "" : Text { text: blk.bold_prefix; font-size: root.editor_font_size * 1px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
+                                                        if blk.text != "" : Text { text: blk.text; font-size: root.editor_font_size * 1px; color: root.t.text; wrap: word-wrap; }
+                                                    }
                                                 }
 
                                                 if blk.kind == "checkbox" : Rectangle {

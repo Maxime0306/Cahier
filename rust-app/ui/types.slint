@@ -31,8 +31,10 @@ export struct TableRowData {
 }
 
 export struct PreviewBlock {
-    kind: string, // "h1" | "h2" | "h3" | "paragraph" | "list" | "checkbox" | "quote" | "callout" | "code" | "table" | "math" | "image" | "audio"
+    kind: string, // "h1" | "h2" | "h3" | "h4" | "hr" | "paragraph" | "list" | "checkbox" | "quote" | "callout" | "code" | "table" | "math" | "image" | "audio"
     text: string,
+    bold_prefix: string,
+    italic: bool,
     lang: string,
     image: image,
     image_filename: string,
