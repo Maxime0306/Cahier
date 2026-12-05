@@ -17,13 +17,42 @@ export struct OpenTabItem {
     active: bool,
 }
 
+export struct CodeToken {
+    text: string,
+    color: color,
+}
+
+export struct CodeLine {
+    tokens: [CodeToken],
+}
+
+export struct TableRowData {
+    cells: [string],
+}
+
 export struct PreviewBlock {
-    kind: string, // "h1" | "h2" | "h3" | "paragraph" | "list" | "quote" | "code" | "math" | "image"
+    kind: string, // "h1" | "h2" | "h3" | "paragraph" | "list" | "checkbox" | "quote" | "callout" | "code" | "table" | "math" | "image" | "audio"
     text: string,
     lang: string,
     image: image,
     image_filename: string,
     image_alt: string,
+    checked: bool,
+    source_line: int,
+    callout_type: string,
+    callout_title: string,
+    code_lines: [CodeLine],
+    table_header: [string],
+    table_rows: [TableRowData],
+    audio_filename: string,
+    audio_label: string,
+}
+
+export struct LinkItem {
+    id: string,
+    title: string,
+    subject: string,
+    exists: bool,
 }
 
 export struct OutlineItem {
@@ -74,6 +103,7 @@ export struct DeckSummaryItem {
     subject: string,
     deck_type: string,
     count: int,
+    due_count: int,
 }
 
 export struct SearchHitItem {
@@ -81,4 +111,21 @@ export struct SearchHitItem {
     title: string,
     subject: string,
     snippet: string,
+}
+
+export struct TrashEntry {
+    id: string,
+    item_type: string,
+    title: string,
+    subject: string,
+    deleted_at: string,
+}
+
+export struct SubjectStatItem {
+    subject: string,
+    note_count: int,
+    focus_minutes: int,
+    due_cards: int,
+    mastery_pct: int,
+    readiness_pct: int,
 }

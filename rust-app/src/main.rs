@@ -7,8 +7,13 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
+use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
+use cahier_core::audio::{play_audio_file, AudioRecorder};
+use cahier_core::backup::{export_full_backup_zip, git_snapshot_data_dir, sync_to_folder};
+use cahier_core::doc_import::{import_docx_to_markdown, import_pdf_to_markdown};
 use cahier_core::exporter::{
-    export_docx, export_html, export_markdown, export_pdf, export_txt,
+    export_docx, export_html, export_markdown, export_pdf, export_subject_polycopie_docx,
+    export_subject_polycopie_pdf, export_txt,
 };
 use cahier_core::grammar::check_grammar;
 use cahier_core::importer::extract_revision_decks;
@@ -17,11 +22,18 @@ use cahier_core::models::{
     PromptAction, PromptRequest, RevisionDeck,
 };
 use cahier_core::prompt_builder::{build_document_conversion_prompt, build_prompt};
-use cahier_core::storage::{slugify_filename, Storage};
+use cahier_core::srs::{
+    export_deck_anki_apkg, export_deck_anki_csv, format_interval_label, preview_next_interval_days,
+    sm2_review,
+};
+use cahier_core::storage::{extract_wikilinks, slugify_filename, Storage};
+use cahier_core::syntax::highlight_code_lines;
+use cahier_core::templates::template_by_index;
+use chrono::Utc;
 use image::{ImageFormat, Rgba, RgbaImage};
 use regex::Regex;
 use slint::{
-    ComponentHandle, Image as SlintImage, ModelRc, SharedPixelBuffer, SharedString, Timer,
+    Color, ComponentHandle, Image as SlintImage, ModelRc, SharedPixelBuffer, SharedString, Timer,
     TimerMode, VecModel,
 };
 
@@ -151,6 +163,16 @@ struct SelectionBox {
     orig_y: i32,
 }
 
+#[derive(Clone)]
+enum DrawOp {
+    Polyline { pts: Vec<(i32, i32)>, color: String, width: i32 },
+    Line { x0: i32, y0: i32, x1: i32, y1: i32, color: String, width: i32 },
+    Arrow { x0: i32, y0: i32, x1: i32, y1: i32, color: String, width: i32 },
+    Rect { x0: i32, y0: i32, x1: i32, y1: i32, color: String, width: i32 },
+    Ellipse { x0: i32, y0: i32, x1: i32, y1: i32, color: String, width: i32 },
+    Text { x: i32, y: i32, text: String, color: String, size: f32 },
+}
+
 struct DrawEngine {
     canvas: RgbaImage,
     snapshot: Option<RgbaImage>,
@@ -167,6 +189,8 @@ struct DrawEngine {
     start_y: i32,
     last_x: i32,
     last_y: i32,
+    active_stroke: Vec<(i32, i32)>,
+    ops: Vec<DrawOp>,
     selection: Option<SelectionBox>,
     editing_filename: Option<String>,
 }
@@ -189,6 +213,8 @@ impl DrawEngine {
             start_y: 0,
             last_x: 0,
             last_y: 0,
+            active_stroke: Vec::new(),
+            ops: Vec::new(),
             selection: None,
             editing_filename: None,
         };
@@ -200,10 +226,86 @@ impl DrawEngine {
         self.selection = None;
         self.selecting = false;
         self.drawing = false;
+        self.active_stroke.clear();
+        self.ops.clear();
         fill_background(&mut self.canvas, 0, 0, CANVAS_W, CANVAS_H, self.grid);
         self.history.clear();
         self.history.push(self.canvas.clone());
         self.history_idx = 0;
+    }
+
+    fn export_svg(&self) -> String {
+        let mut svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {CANVAS_W} {CANVAS_H}\" width=\"{CANVAS_W}\" height=\"{CANVAS_H}\">\n\
+             <rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n"
+        );
+        if self.grid {
+            for x in (24..CANVAS_W).step_by(24) {
+                svg.push_str(&format!("<line x1=\"{x}\" y1=\"0\" x2=\"{x}\" y2=\"{CANVAS_H}\" stroke=\"#ecebe8\" stroke-width=\"1\"/>\n"));
+            }
+            for y in (24..CANVAS_H).step_by(24) {
+                svg.push_str(&format!("<line x1=\"0\" y1=\"{y}\" x2=\"{CANVAS_W}\" y2=\"{y}\" stroke=\"#ecebe8\" stroke-width=\"1\"/>\n"));
+            }
+        }
+        for op in &self.ops {
+            match op {
+                DrawOp::Polyline { pts, color, width } if !pts.is_empty() => {
+                    let pts_str: String = pts.iter().map(|(x, y)| format!("{x},{y}")).collect::<Vec<_>>().join(" ");
+                    svg.push_str(&format!(
+                        "<polyline fill=\"none\" stroke=\"{color}\" stroke-width=\"{width}\" stroke-linecap=\"round\" stroke-linejoin=\"round\" points=\"{pts_str}\"/>\n"
+                    ));
+                }
+                DrawOp::Line { x0, y0, x1, y1, color, width } => {
+                    svg.push_str(&format!(
+                        "<line x1=\"{x0}\" y1=\"{y0}\" x2=\"{x1}\" y2=\"{y1}\" stroke=\"{color}\" stroke-width=\"{width}\" stroke-linecap=\"round\"/>\n"
+                    ));
+                }
+                DrawOp::Arrow { x0, y0, x1, y1, color, width } => {
+                    let angle = ((*y1 - *y0) as f32).atan2((*x1 - *x0) as f32);
+                    let head = (*width as f32 * 3.5).max(10.0);
+                    let a1 = angle - std::f32::consts::FRAC_PI_6;
+                    let a2 = angle + std::f32::consts::FRAC_PI_6;
+                    let ax1 = (*x1 as f32 - head * a1.cos()).round() as i32;
+                    let ay1 = (*y1 as f32 - head * a1.sin()).round() as i32;
+                    let ax2 = (*x1 as f32 - head * a2.cos()).round() as i32;
+                    let ay2 = (*y1 as f32 - head * a2.sin()).round() as i32;
+                    svg.push_str(&format!(
+                        "<line x1=\"{x0}\" y1=\"{y0}\" x2=\"{x1}\" y2=\"{y1}\" stroke=\"{color}\" stroke-width=\"{width}\" stroke-linecap=\"round\"/>\n\
+                         <polyline fill=\"none\" stroke=\"{color}\" stroke-width=\"{width}\" stroke-linecap=\"round\" points=\"{ax1},{ay1} {x1},{y1} {ax2},{ay2}\"/>\n"
+                    ));
+                }
+                DrawOp::Rect { x0, y0, x1, y1, color, width } => {
+                    let rx = x0.min(x1);
+                    let ry = y0.min(y1);
+                    let rw = (x1 - x0).abs();
+                    let rh = (y1 - y0).abs();
+                    svg.push_str(&format!(
+                        "<rect x=\"{rx}\" y=\"{ry}\" width=\"{rw}\" height=\"{rh}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"{width}\"/>\n"
+                    ));
+                }
+                DrawOp::Ellipse { x0, y0, x1, y1, color, width } => {
+                    let cx = (x0 + x1) as f32 / 2.0;
+                    let cy = (y0 + y1) as f32 / 2.0;
+                    let rx = ((x1 - x0).abs() as f32 / 2.0).max(1.0);
+                    let ry = ((y1 - y0).abs() as f32 / 2.0).max(1.0);
+                    svg.push_str(&format!(
+                        "<ellipse cx=\"{cx:.1}\" cy=\"{cy:.1}\" rx=\"{rx:.1}\" ry=\"{ry:.1}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"{width}\"/>\n"
+                    ));
+                }
+                DrawOp::Text { x, y, text, color, size } => {
+                    let esc = text
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;");
+                    svg.push_str(&format!(
+                        "<text x=\"{x}\" y=\"{y}\" fill=\"{color}\" font-family=\"sans-serif\" font-size=\"{size:.0}\">{esc}</text>\n"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        svg.push_str("</svg>\n");
+        svg
     }
 
     fn push_history(&mut self) {
@@ -291,6 +393,44 @@ fn fill_background(img: &mut RgbaImage, rx: u32, ry: u32, rw: u32, rh: u32, grid
             };
             img.put_pixel(x, y, px);
         }
+    }
+}
+
+fn erase_disc_preserving_grid(img: &mut RgbaImage, cx: i32, cy: i32, radius: i32, grid: bool) {
+    let r2 = radius * radius;
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            if dx * dx + dy * dy <= r2 {
+                let x = cx + dx;
+                let y = cy + dy;
+                if x >= 0 && x < w && y >= 0 && y < h {
+                    let xu = x as u32;
+                    let yu = y as u32;
+                    let is_grid = grid && ((xu > 0 && xu % 24 == 0) || (yu > 0 && yu % 24 == 0));
+                    let bg = if is_grid {
+                        Rgba([236, 235, 232, 255])
+                    } else {
+                        Rgba([255, 255, 255, 255])
+                    };
+                    img.put_pixel(xu, yu, bg);
+                }
+            }
+        }
+    }
+}
+
+fn erase_thick_line(img: &mut RgbaImage, x0: i32, y0: i32, x1: i32, y1: i32, width: i32, grid: bool) {
+    let radius = (width / 2).max(4);
+    let dx = (x1 - x0) as f32;
+    let dy = (y1 - y0) as f32;
+    let steps = dx.abs().max(dy.abs()).max(1.0) as i32;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let x = (x0 as f32 + dx * t).round() as i32;
+        let y = (y0 as f32 + dy * t).round() as i32;
+        erase_disc_preserving_grid(img, x, y, radius, grid);
     }
 }
 
@@ -469,6 +609,61 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
     }
 }
 
+fn system_ui_font() -> Option<FontArc> {
+    for candidate in [
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    ] {
+        if let Ok(bytes) = fs::read(candidate) {
+            if let Ok(f) = FontArc::try_from_vec(bytes) {
+                return Some(f);
+            }
+        }
+    }
+    None
+}
+
+fn draw_vector_text(img: &mut RgbaImage, start_x: i32, start_y: i32, text: &str, px_size: f32, color: Rgba<u8>) {
+    let Some(font) = system_ui_font() else {
+        draw_bitmap_text(img, start_x, start_y, text, ((px_size / 6.0).round() as i32).max(2), color);
+        return;
+    };
+    let scale = PxScale::from(px_size.max(14.0));
+    let scaled = font.as_scaled(scale);
+    let mut caret_x = start_x as f32;
+    let baseline_y = (start_y as f32) + scaled.ascent();
+    let iw = img.width() as i32;
+    let ih = img.height() as i32;
+    let mut prev_glyph: Option<ab_glyph::GlyphId> = None;
+
+    for ch in text.chars() {
+        let gid = font.glyph_id(ch);
+        if let Some(prev) = prev_glyph {
+            caret_x += scaled.kern(prev, gid);
+        }
+        let glyph = gid.with_scale_and_position(scale, ab_glyph::point(caret_x, baseline_y));
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            outlined.draw(|gx, gy, cov| {
+                let px = bounds.min.x as i32 + gx as i32;
+                let py = bounds.min.y as i32 + gy as i32;
+                if px >= 0 && px < iw && py >= 0 && py < ih && cov > 0.02 {
+                    let dst = img.get_pixel(px as u32, py as u32);
+                    let a = cov.clamp(0.0, 1.0);
+                    let inv = 1.0 - a;
+                    let r = ((color[0] as f32) * a + (dst[0] as f32) * inv).round() as u8;
+                    let g = ((color[1] as f32) * a + (dst[1] as f32) * inv).round() as u8;
+                    let b = ((color[2] as f32) * a + (dst[2] as f32) * inv).round() as u8;
+                    img.put_pixel(px as u32, py as u32, Rgba([r, g, b, 255]));
+                }
+            });
+        }
+        caret_x += scaled.h_advance(gid);
+        prev_glyph = Some(gid);
+    }
+}
+
 fn draw_bitmap_text(img: &mut RgbaImage, start_x: i32, start_y: i32, text: &str, scale: i32, color: Rgba<u8>) {
     let sc = scale.clamp(2, 5);
     let mut cx = start_x;
@@ -517,15 +712,48 @@ fn load_png_as_slint_image(path: &std::path::Path) -> Option<SlintImage> {
     Some(SlintImage::from_rgba8(buf))
 }
 
+fn empty_preview_block() -> PreviewBlock {
+    PreviewBlock {
+        kind: "".into(),
+        text: "".into(),
+        lang: "".into(),
+        image: SlintImage::default(),
+        image_filename: "".into(),
+        image_alt: "".into(),
+        checked: false,
+        source_line: -1,
+        callout_type: "".into(),
+        callout_title: "".into(),
+        code_lines: ModelRc::default(),
+        table_header: ModelRc::default(),
+        table_rows: ModelRc::default(),
+        audio_filename: "".into(),
+        audio_label: "".into(),
+    }
+}
+
+fn parse_table_row_ui(line: &str) -> Vec<SharedString> {
+    line.trim_matches('|')
+        .split('|')
+        .map(|c| c.trim().replace("**", "").into())
+        .collect()
+}
+
 fn sync_preview(ui: &AppWindow, st: &AppState) {
     let raw = ui.get_note_content().to_string();
-    let img_re = Regex::new(r"^!\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp))(?:\?[^)]*)?\)$").unwrap();
+    let dark = ui.get_theme_mode() == 1;
+    let img_re = Regex::new(r"^!\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp|svg))(?:\?[^)]*)?\)$").unwrap();
+    let audio_re = Regex::new(r"^\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:wav|ogg|mp3|m4a))(?:\?[^)]*)?\)$").unwrap();
+    let chk_re = Regex::new(r"^[-*+]\s+\[([ xX])\]\s+(.*)$").unwrap();
+    let tbl_sep_re = Regex::new(r"^\|[\s:\-|]+\|$").unwrap();
+    let callout_re = Regex::new(r"^\[!([A-Za-zÀ-ÖØ-öø-ÿ_]+)\]\s*(.*)$").unwrap();
+
     let lines: Vec<&str> = raw.lines().collect();
     let mut blocks: Vec<PreviewBlock> = Vec::new();
     let mut outline: Vec<OutlineItem> = Vec::new();
     let mut schema_count: i32 = 0;
     let mut code_count: i32 = 0;
-    let mut i = 0;
+    let mut i = 0usize;
 
     while i < lines.len() {
         let line = lines[i].trim();
@@ -534,27 +762,43 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             continue;
         }
 
-        // Bloc de code ```
+        // Bloc de code ``` (coloration syntaxique syntect)
         if let Some(rest) = line.strip_prefix("```") {
             let lang = rest.trim().to_string();
-            let mut code_lines = Vec::new();
+            let mut code_lines_raw = Vec::new();
             i += 1;
             while i < lines.len() && !lines[i].trim().starts_with("```") {
-                code_lines.push(lines[i]);
+                code_lines_raw.push(lines[i]);
                 i += 1;
             }
             if i < lines.len() {
                 i += 1;
             }
             code_count += 1;
-            blocks.push(PreviewBlock {
-                kind: "code".into(),
-                text: code_lines.join("\n").into(),
-                lang: lang.into(),
-                image: SlintImage::default(),
-                image_filename: "".into(),
-                image_alt: "".into(),
-            });
+            let code_joined = code_lines_raw.join("\n");
+            let highlighted = highlight_code_lines(&code_joined, &lang, dark);
+            let slint_lines: Vec<CodeLine> = highlighted
+                .into_iter()
+                .map(|spans| {
+                    let tokens: Vec<CodeToken> = spans
+                        .into_iter()
+                        .map(|sp| CodeToken {
+                            text: sp.text.into(),
+                            color: Color::from_rgb_u8(sp.r, sp.g, sp.b),
+                        })
+                        .collect();
+                    CodeLine {
+                        tokens: ModelRc::new(VecModel::from(tokens)),
+                    }
+                })
+                .collect();
+
+            let mut blk = empty_preview_block();
+            blk.kind = "code".into();
+            blk.text = code_joined.into();
+            blk.lang = lang.into();
+            blk.code_lines = ModelRc::new(VecModel::from(slint_lines));
+            blocks.push(blk);
             continue;
         }
 
@@ -574,14 +818,44 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
                 math_text = mlines.join("  ");
             }
             i += 1;
-            blocks.push(PreviewBlock {
-                kind: "math".into(),
-                text: math_text.into(),
-                lang: "".into(),
-                image: SlintImage::default(),
-                image_filename: "".into(),
-                image_alt: "".into(),
-            });
+            let mut blk = empty_preview_block();
+            blk.kind = "math".into();
+            blk.text = math_text.into();
+            blocks.push(blk);
+            continue;
+        }
+
+        // Tableau Markdown | col | col |
+        if line.starts_with('|') && i + 1 < lines.len() && tbl_sep_re.is_match(lines[i + 1].trim()) {
+            let header = parse_table_row_ui(line);
+            i += 2;
+            let mut rows_ui = Vec::new();
+            while i < lines.len() && lines[i].trim().starts_with('|') {
+                let mut cells = parse_table_row_ui(lines[i].trim());
+                cells.resize(header.len(), "".into());
+                rows_ui.push(TableRowData {
+                    cells: ModelRc::new(VecModel::from(cells)),
+                });
+                i += 1;
+            }
+            let mut blk = empty_preview_block();
+            blk.kind = "table".into();
+            blk.table_header = ModelRc::new(VecModel::from(header));
+            blk.table_rows = ModelRc::new(VecModel::from(rows_ui));
+            blocks.push(blk);
+            continue;
+        }
+
+        // Mémo vocal audio
+        if let Some(caps) = audio_re.captures(line) {
+            let label = caps.get(1).map_or("Mémo vocal", |m| m.as_str()).trim();
+            let fname = caps.get(2).map_or("", |m| m.as_str());
+            let mut blk = empty_preview_block();
+            blk.kind = "audio".into();
+            blk.audio_filename = fname.into();
+            blk.audio_label = if label.is_empty() { fname } else { label }.into();
+            blocks.push(blk);
+            i += 1;
             continue;
         }
 
@@ -595,14 +869,12 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
                 .and_then(|p| load_png_as_slint_image(&p))
                 .unwrap_or_default();
             schema_count += 1;
-            blocks.push(PreviewBlock {
-                kind: "image".into(),
-                text: "".into(),
-                lang: "".into(),
-                image: img,
-                image_filename: filename.into(),
-                image_alt: if alt.is_empty() { "Schéma" } else { alt }.into(),
-            });
+            let mut blk = empty_preview_block();
+            blk.kind = "image".into();
+            blk.image = img;
+            blk.image_filename = filename.into();
+            blk.image_alt = if alt.is_empty() { "Schéma" } else { alt }.into();
+            blocks.push(blk);
             i += 1;
             continue;
         }
@@ -611,83 +883,99 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
         if let Some(t) = line.strip_prefix("### ").or_else(|| line.strip_prefix("#### ")) {
             let clean = t.trim();
             outline.push(OutlineItem { level: 3, title: clean.into() });
-            blocks.push(PreviewBlock {
-                kind: "h3".into(),
-                text: clean.into(),
-                lang: "".into(),
-                image: SlintImage::default(),
-                image_filename: "".into(),
-                image_alt: "".into(),
-            });
+            let mut blk = empty_preview_block();
+            blk.kind = "h3".into();
+            blk.text = clean.into();
+            blocks.push(blk);
             i += 1;
             continue;
         }
         if let Some(t) = line.strip_prefix("## ") {
             let clean = t.trim();
             outline.push(OutlineItem { level: 2, title: clean.into() });
-            blocks.push(PreviewBlock {
-                kind: "h2".into(),
-                text: clean.into(),
-                lang: "".into(),
-                image: SlintImage::default(),
-                image_filename: "".into(),
-                image_alt: "".into(),
-            });
+            let mut blk = empty_preview_block();
+            blk.kind = "h2".into();
+            blk.text = clean.into();
+            blocks.push(blk);
             i += 1;
             continue;
         }
         if let Some(t) = line.strip_prefix("# ") {
             let clean = t.trim();
             outline.push(OutlineItem { level: 1, title: clean.into() });
-            blocks.push(PreviewBlock {
-                kind: "h1".into(),
-                text: clean.into(),
-                lang: "".into(),
-                image: SlintImage::default(),
-                image_filename: "".into(),
-                image_alt: "".into(),
-            });
+            let mut blk = empty_preview_block();
+            blk.kind = "h1".into();
+            blk.text = clean.into();
+            blocks.push(blk);
             i += 1;
             continue;
         }
 
-        // Citation >
-        if let Some(q) = line.strip_prefix('>') {
-            blocks.push(PreviewBlock {
-                kind: "quote".into(),
-                text: q.trim().into(),
-                lang: "".into(),
-                image: SlintImage::default(),
-                image_filename: "".into(),
-                image_alt: "".into(),
-            });
+        // Callout > [!TYPE] ou Citation >
+        if line.starts_with('>') {
+            let mut q_lines = Vec::new();
+            while i < lines.len() && lines[i].trim().starts_with('>') {
+                q_lines.push(lines[i].trim().trim_start_matches('>').trim());
+                i += 1;
+            }
+            if let Some(first) = q_lines.first() {
+                if let Some(cap) = callout_re.captures(first) {
+                    let ctype_raw = cap.get(1).map_or("NOTE", |m| m.as_str()).to_uppercase();
+                    let norm_type = if ctype_raw.contains("ATTENTION") || ctype_raw.contains("WARNING") {
+                        "ATTENTION"
+                    } else if ctype_raw.contains("TH") {
+                        "THEOREME"
+                    } else if ctype_raw.contains("IMPORTANT") {
+                        "IMPORTANT"
+                    } else {
+                        "NOTE"
+                    };
+                    let title = cap.get(2).map_or("", |m| m.as_str()).trim();
+                    let mut blk = empty_preview_block();
+                    blk.kind = "callout".into();
+                    blk.callout_type = norm_type.into();
+                    blk.callout_title = if title.is_empty() { norm_type } else { title }.into();
+                    blk.text = q_lines[1..].join("\n").replace("**", "").into();
+                    blocks.push(blk);
+                    continue;
+                }
+            }
+            let mut blk = empty_preview_block();
+            blk.kind = "quote".into();
+            blk.text = q_lines.join("\n").into();
+            blocks.push(blk);
+            continue;
+        }
+
+        // Cases à cocher interactives - [ ] / - [x]
+        if let Some(caps) = chk_re.captures(line) {
+            let checked = caps.get(1).map_or(" ", |m| m.as_str()).eq_ignore_ascii_case("x");
+            let txt = caps.get(2).map_or("", |m| m.as_str()).trim().replace("**", "");
+            let mut blk = empty_preview_block();
+            blk.kind = "checkbox".into();
+            blk.checked = checked;
+            blk.source_line = i as i32;
+            blk.text = txt.into();
+            blocks.push(blk);
             i += 1;
             continue;
         }
 
         // Liste
         if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            blocks.push(PreviewBlock {
-                kind: "list".into(),
-                text: item.trim().replace("**", "").into(),
-                lang: "".into(),
-                image: SlintImage::default(),
-                image_filename: "".into(),
-                image_alt: "".into(),
-            });
+            let mut blk = empty_preview_block();
+            blk.kind = "list".into();
+            blk.text = item.trim().replace("**", "").into();
+            blocks.push(blk);
             i += 1;
             continue;
         }
 
         // Paragraphe
-        blocks.push(PreviewBlock {
-            kind: "paragraph".into(),
-            text: line.replace("**", "").into(),
-            lang: "".into(),
-            image: SlintImage::default(),
-            image_filename: "".into(),
-            image_alt: "".into(),
-        });
+        let mut blk = empty_preview_block();
+        blk.kind = "paragraph".into();
+        blk.text = line.replace("**", "").into();
+        blocks.push(blk);
         i += 1;
     }
 
@@ -699,6 +987,56 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
     ui.set_stat_code_blocks(code_count);
     ui.set_outline_items(ModelRc::new(VecModel::from(outline)));
     ui.set_preview_blocks(ModelRc::new(VecModel::from(blocks)));
+
+    // Liens internes [[...]] & rétroliens
+    let out_links: Vec<LinkItem> = extract_wikilinks(&raw)
+        .into_iter()
+        .map(|target| {
+            if let Some(meta) = st.storage.resolve_wikilink(&target) {
+                LinkItem {
+                    id: meta.id.into(),
+                    title: meta.title.into(),
+                    subject: meta.subject.into(),
+                    exists: true,
+                }
+            } else {
+                LinkItem {
+                    id: format!("new:{target}").into(),
+                    title: target.into(),
+                    subject: "".into(),
+                    exists: false,
+                }
+            }
+        })
+        .collect();
+    ui.set_outgoing_links(ModelRc::new(VecModel::from(out_links)));
+
+    let backlinks: Vec<LinkItem> = st
+        .current_note
+        .as_ref()
+        .map(|curr| {
+            st.storage
+                .find_backlinks(curr)
+                .into_iter()
+                .map(|m| LinkItem {
+                    id: m.id.into(),
+                    title: m.title.into(),
+                    subject: m.subject.into(),
+                    exists: true,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ui.set_backlinks(ModelRc::new(VecModel::from(backlinks)));
+
+    let tags_list: Vec<SharedString> = ui
+        .get_note_tags()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(SharedString::from)
+        .collect();
+    ui.set_current_note_tags_list(ModelRc::new(VecModel::from(tags_list)));
 }
 
 struct AppState {
@@ -716,6 +1054,7 @@ struct AppState {
     active_rev_idx: usize,
     active_rev_score: usize,
     draw_engine: DrawEngine,
+    draw_zoom_pct: i32,
     settings: AppSettings,
     dirty_note: bool,
     pomodoro_remaining_secs: u32,
@@ -723,6 +1062,11 @@ struct AppState {
     pomodoro_is_break: bool,
     pinned_note_ids: Vec<String>,
     open_tab_ids: Vec<String>,
+    filter_kind: Option<NoteKind>,
+    filter_tag: String,
+    find_matches: Vec<(usize, usize)>,
+    find_current: usize,
+    audio_recorder: AudioRecorder,
 }
 
 fn resolve_data_dir() -> PathBuf {
@@ -944,11 +1288,28 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
         by_subject.insert(s.clone(), Vec::new());
     }
     for n in &st.notes {
+        if let Some(fk) = st.filter_kind {
+            if n.kind != fk {
+                continue;
+            }
+        }
+        if !st.filter_tag.is_empty()
+            && !n
+                .tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(&st.filter_tag))
+        {
+            continue;
+        }
         by_subject.entry(n.subject.clone()).or_default().push(n.clone());
     }
 
     let mut entries: Vec<SidebarEntry> = Vec::new();
     for s in &sub_names {
+        let list = by_subject.get(s).map(|v| v.as_slice()).unwrap_or(&[]);
+        if (st.filter_kind.is_some() || !st.filter_tag.is_empty()) && list.is_empty() {
+            continue;
+        }
         let collapsed = st.collapsed_subjects.contains(s);
         entries.push(SidebarEntry {
             is_subject: true,
@@ -961,24 +1322,53 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
             pinned: false,
         });
         if !collapsed {
-            if let Some(list) = by_subject.get(s) {
-                for n in list {
-                    entries.push(SidebarEntry {
-                        is_subject: false,
-                        subject: n.subject.as_str().into(),
-                        note_id: n.id.as_str().into(),
-                        title: n.title.as_str().into(),
-                        kind: n.kind.as_str().into(),
-                        active: n.id == active_id,
-                        collapsed: false,
-                        pinned: pinned_set.contains(n.id.as_str()),
-                    });
-                }
+            for n in list {
+                entries.push(SidebarEntry {
+                    is_subject: false,
+                    subject: n.subject.as_str().into(),
+                    note_id: n.id.as_str().into(),
+                    title: n.title.as_str().into(),
+                    kind: n.kind.as_str().into(),
+                    active: n.id == active_id,
+                    collapsed: false,
+                    pinned: pinned_set.contains(n.id.as_str()),
+                });
             }
         }
     }
     ui.set_sidebar_entries(ModelRc::new(VecModel::from(entries)));
-    ui.set_revisions_count(st.decks.len() as i32);
+
+    let total_due = st.storage.count_due_cards(None);
+    ui.set_revisions_count(total_due as i32);
+
+    let trash_list = st.storage.list_trash().unwrap_or_default();
+    ui.set_trash_count(trash_list.len() as i32);
+    let trash_ui: Vec<TrashEntry> = trash_list
+        .into_iter()
+        .map(|tr| TrashEntry {
+            id: tr.id.into(),
+            item_type: tr.item_type.into(),
+            title: tr.title.into(),
+            subject: tr.subject.into(),
+            deleted_at: tr.deleted_at.chars().take(10).collect::<String>().into(),
+        })
+        .collect();
+    ui.set_trash_items(ModelRc::new(VecModel::from(trash_ui)));
+
+    let stats_ui: Vec<SubjectStatItem> = st
+        .storage
+        .get_subject_progress()
+        .into_iter()
+        .map(|sp| SubjectStatItem {
+            subject: sp.subject.into(),
+            note_count: sp.note_count as i32,
+            focus_minutes: sp.focus_minutes as i32,
+            due_cards: sp.due_cards as i32,
+            mastery_pct: sp.mastery_pct as i32,
+            readiness_pct: sp.readiness_pct as i32,
+        })
+        .collect();
+    ui.set_subject_stats(ModelRc::new(VecModel::from(stats_ui)));
 
     // Onglets ouverts (Safari / Xcode)
     let note_map: HashMap<&str, &NoteMeta> = st.notes.iter().map(|n| (n.id.as_str(), n)).collect();
@@ -1037,6 +1427,7 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
             subject: d.subject.as_str().into(),
             deck_type: d.deck_type.as_str().into(),
             count: d.items.len() as i32,
+            due_count: st.storage.count_due_cards(Some(&d.id)) as i32,
         })
         .collect();
     ui.set_decks(ModelRc::new(VecModel::from(deck_items)));
@@ -1245,6 +1636,10 @@ fn persist_ui_settings(ui: &AppWindow, st: &mut AppState) {
     st.settings.focus_mode = ui.get_focus_mode();
     st.settings.pinned_note_ids = st.pinned_note_ids.clone();
     st.settings.open_tab_ids = st.open_tab_ids.clone();
+    st.settings.editor_font_size = ui.get_editor_font_size().clamp(12, 22) as u32;
+    st.settings.reading_width = ui.get_reading_width().clamp(580, 1200) as u32;
+    st.settings.high_contrast = ui.get_high_contrast();
+    st.settings.dyslexia_mode = ui.get_dyslexia_mode();
     let _ = st.storage.save_settings(&st.settings);
 }
 
@@ -1261,6 +1656,10 @@ fn sync_command_palette(ui: &AppWindow, st: &AppState, query: &str) {
         ("cmd:outline", "Afficher / masquer le Plan (Outline)", "Table des matières et statistiques du cours", "Vue", ""),
         ("cmd:pomodoro", "Démarrer / Pause Pomodoro", "Cycle d'étude 25 min / 5 min", "Focus", ""),
         ("cmd:theme", "Changer d'apparence (Clair / Sombre / Couleur)", "Basculer entre Clair, Sombre et Couleur macOS", "Apparence", ""),
+        ("cmd:import_local", "Importer un PDF / DOCX local", "Extraire le texte directement en Markdown", "Import", ""),
+        ("cmd:backup", "Sauvegarde & Sync (.zip / Cloud / Git)", "Exporter une archive complète ou synchroniser", "Système", ""),
+        ("cmd:trash", "Ouvrir la Corbeille locale", "Restaurer des cours ou matières supprimés", "Système", ""),
+        ("cmd:prefs", "Préférences Typographie & Accessibilité", "Taille police, largeur lecture, contraste, dyslexie", "Apparence", ""),
         ("cmd:export_pdf", "Exporter le cours en PDF", "Enregistrer dans le dossier d'export", "Export", ""),
         ("cmd:export_docx", "Exporter le cours en Word (.docx)", "Enregistrer dans le dossier d'export", "Export", ""),
         ("cmd:export_dir", "Choisir le dossier d'export", "Modifier la destination des exports (défaut ~/Downloads)", "Export", ""),
@@ -1323,6 +1722,11 @@ fn render_revision_step(ui: &AppWindow, st: &AppState) {
         ui.set_flashcard_front(item.get("front").and_then(|v| v.as_str()).unwrap_or("").into());
         ui.set_flashcard_back(item.get("back").and_then(|v| v.as_str()).unwrap_or("").into());
         ui.set_flashcard_flipped(false);
+        let prev = st.storage.get_srs_card(&deck.id, st.active_rev_idx);
+        ui.set_srs_label_again(format_interval_label(preview_next_interval_days(prev.as_ref(), 0)).into());
+        ui.set_srs_label_hard(format_interval_label(preview_next_interval_days(prev.as_ref(), 3)).into());
+        ui.set_srs_label_good(format_interval_label(preview_next_interval_days(prev.as_ref(), 4)).into());
+        ui.set_srs_label_easy(format_interval_label(preview_next_interval_days(prev.as_ref(), 5)).into());
     } else {
         ui.set_revision_mode(2);
         ui.set_qcm_question(item.get("question").and_then(|v| v.as_str()).unwrap_or("").into());
@@ -1365,6 +1769,7 @@ fn update_convert_prompt(ui: &AppWindow) {
 fn main() -> Result<(), slint::PlatformError> {
     let data_dir = resolve_data_dir();
     let storage = Storage::new(data_dir).expect("Impossible d'initialiser Storage");
+    let _ = storage.purge_expired_trash(30);
     let settings = storage.get_settings();
 
     let ui = AppWindow::new()?;
@@ -1394,6 +1799,7 @@ fn main() -> Result<(), slint::PlatformError> {
         active_rev_idx: 0,
         active_rev_score: 0,
         draw_engine,
+        draw_zoom_pct: 100,
         settings: settings.clone(),
         dirty_note: false,
         pomodoro_remaining_secs: 25 * 60,
@@ -1401,10 +1807,24 @@ fn main() -> Result<(), slint::PlatformError> {
         pomodoro_is_break: false,
         pinned_note_ids: settings.pinned_note_ids.clone(),
         open_tab_ids: settings.open_tab_ids.clone(),
+        filter_kind: None,
+        filter_tag: String::new(),
+        find_matches: Vec::new(),
+        find_current: 0,
+        audio_recorder: AudioRecorder::new(),
     }));
 
     // Appliquer les réglages persistants
     apply_theme(&ui, theme_name_to_mode(&settings.theme));
+    ui.set_editor_font_size(settings.editor_font_size.clamp(12, 22) as i32);
+    ui.set_reading_width(settings.reading_width.clamp(580, 1200) as i32);
+    ui.set_high_contrast(settings.high_contrast);
+    ui.set_dyslexia_mode(settings.dyslexia_mode);
+    if let Some(ref sd) = settings.sync_dir {
+        if !sd.trim().is_empty() {
+            ui.set_sync_dir_display(shorten_home_path(std::path::Path::new(sd)).into());
+        }
+    }
     {
         let exp_dir = resolve_export_dir(&settings, &state.borrow().storage.data_dir);
         ui.set_export_dir_display(shorten_home_path(&exp_dir).into());
@@ -1618,8 +2038,15 @@ fn main() -> Result<(), slint::PlatformError> {
                             st.pomodoro_remaining_secs = 5 * 60;
                             st.settings.pomodoro_sessions += 1;
                             let _ = st.storage.save_settings(&st.settings);
+                            let subj = st
+                                .current_note
+                                .as_ref()
+                                .map(|n| n.subject.clone())
+                                .unwrap_or_else(|| "Général".to_string());
+                            let _ = st.storage.record_study_session(&subj, 25 * 60);
                             u2.set_pomodoro_sessions(st.settings.pomodoro_sessions as i32);
                             u2.set_pomodoro_is_break(true);
+                            sync_sidebar_and_subjects(&u2, &mut st);
                             show_toast(&u2, &tt2, "Session Focus terminée ! 5 min de pause.");
                         } else {
                             st.pomodoro_is_break = false;
@@ -1711,6 +2138,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 "cmd:pomodoro" => u.invoke_pomodoro_toggle_requested(),
                 "cmd:theme" => u.invoke_toggle_theme_requested(),
+                "cmd:import_local" => u.invoke_import_local_doc_requested(),
+                "cmd:backup" => u.invoke_open_backup_requested(),
+                "cmd:trash" => u.invoke_open_trash_requested(),
+                "cmd:prefs" => u.invoke_open_prefs_requested(),
                 "cmd:export_pdf" => u.invoke_export_requested("pdf".into()),
                 "cmd:export_docx" => u.invoke_export_requested("docx".into()),
                 "cmd:export_dir" => u.invoke_choose_export_dir_requested(),
@@ -1809,8 +2240,10 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(u) = ui_w.upgrade() else { return };
             let mut st = st_c.borrow_mut();
             if let Some(curr) = st.current_note.take() {
-                let _ = st.storage.delete_note(&curr.id);
+                let _ = st.storage.move_note_to_trash(&curr.id);
                 st.selected_note_ids.remove(&curr.id);
+                st.open_tab_ids.retain(|id| id != &curr.id);
+                st.pinned_note_ids.retain(|id| id != &curr.id);
                 sync_sidebar_and_subjects(&u, &mut st);
                 if let Some(first) = st.notes.first().map(|n| n.id.clone()) {
                     open_note_in_ui(&u, &mut st, &first);
@@ -1819,7 +2252,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     u.set_current_subject("Cahier".into());
                     u.set_current_title("Aucune page".into());
                 }
-                show_toast(&u, &tt, "Page supprimée.");
+                show_toast(&u, &tt, "Cours déplacé vers la corbeille.");
             }
         });
     }
@@ -1888,13 +2321,16 @@ fn main() -> Result<(), slint::PlatformError> {
                     .get(idx)
                     .cloned()
                     .unwrap_or_else(|| "Général".to_string());
+                let tpl_idx = u.get_create_dialog_template_index().max(0) as usize;
+                let tpl = template_by_index(tpl_idx);
                 if let Ok(created) = st.storage.create_note(&NoteCreate {
                     title: trimmed.to_string(),
                     subject,
-                    content: String::new(),
+                    content: tpl.content.to_string(),
                     tags: Vec::new(),
-                    kind: NoteKind::Cours,
+                    kind: tpl.default_kind,
                 }) {
+                    u.set_create_dialog_template_index(0);
                     sync_sidebar_and_subjects(&u, &mut st);
                     open_note_in_ui(&u, &mut st, &created.id);
                     show_toast(&u, &tt, "Page créée.");
@@ -1971,10 +2407,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 "h2" => "\n## Titre de section\n",
                 "h3" => "\n### Sous-titre\n",
                 "bold" => "**texte**",
+                "italic" => "*italique*",
                 "quote" => "\n> Définition ou remarque\n",
                 "code" => "\n```python\n# code\n```\n",
                 "math" | "math-inline" => "$x^2 + y^2 = z^2$",
                 "math-block" => "\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$\n",
+                "table" => "\n| Colonne 1 | Colonne 2 | Colonne 3 |\n| --- | --- | --- |\n| Valeur 1 | Valeur 2 | Valeur 3 |\n| Valeur 4 | Valeur 5 | Valeur 6 |\n",
+                "checkbox" => "\n- [ ] Tâche à faire\n",
+                "callout" => "\n> [!NOTE] À retenir\n> Point essentiel du cours.\n",
                 _ => "",
             };
             let mut cur = u.get_note_content().to_string();
@@ -2676,13 +3116,20 @@ fn main() -> Result<(), slint::PlatformError> {
 
             eng.commit_selection(true);
 
-            // Outil Texte : tamponner le texte saisi sur le canvas
+            // Outil Texte : rendu vectoriel lisse TTF (repli bitmap)
             if eng.tool == "text" {
                 let label = u.get_draw_text_stamp().to_string();
                 let trimmed = label.trim();
                 if !trimmed.is_empty() {
-                    let scale = (eng.width / 2).clamp(2, 5);
-                    draw_bitmap_text(&mut eng.canvas, x, y, trimmed, scale, eng.color);
+                    let px_size = (eng.width as f32 * 3.5).clamp(16.0, 42.0);
+                    draw_vector_text(&mut eng.canvas, x, y, trimmed, px_size, eng.color);
+                    eng.ops.push(DrawOp::Text {
+                        x,
+                        y: y + px_size as i32,
+                        text: trimmed.to_string(),
+                        color: eng.color_hex.clone(),
+                        size: px_size,
+                    });
                     eng.push_history();
                     u.set_drawing_image(eng.to_slint_image());
                 }
@@ -2694,18 +3141,13 @@ fn main() -> Result<(), slint::PlatformError> {
             eng.start_y = y;
             eng.last_x = x;
             eng.last_y = y;
-            if eng.tool == "pen" || eng.tool == "eraser" {
-                let color = if eng.tool == "eraser" {
-                    Rgba([255, 255, 255, 255])
-                } else {
-                    eng.color
-                };
-                let w = if eng.tool == "eraser" {
-                    (eng.width * 3).max(8)
-                } else {
-                    eng.width
-                };
-                put_disc(&mut eng.canvas, x, y, (w / 2).max(1), color);
+            eng.active_stroke.clear();
+            eng.active_stroke.push((x, y));
+            if eng.tool == "eraser" {
+                let w = (eng.width * 3).max(10);
+                erase_disc_preserving_grid(&mut eng.canvas, x, y, (w / 2).max(4), eng.grid);
+            } else if eng.tool == "pen" {
+                put_disc(&mut eng.canvas, x, y, (eng.width / 2).max(1), eng.color);
             } else {
                 eng.snapshot = Some(eng.canvas.clone());
             }
@@ -2750,18 +3192,14 @@ fn main() -> Result<(), slint::PlatformError> {
             if !eng.drawing {
                 return;
             }
-            if eng.tool == "pen" || eng.tool == "eraser" {
-                let color = if eng.tool == "eraser" {
-                    Rgba([255, 255, 255, 255])
-                } else {
-                    eng.color
-                };
-                let w = if eng.tool == "eraser" {
-                    (eng.width * 3).max(8)
-                } else {
-                    eng.width
-                };
-                draw_thick_line(&mut eng.canvas, eng.last_x, eng.last_y, x, y, w, color);
+            if eng.tool == "eraser" {
+                let w = (eng.width * 3).max(10);
+                erase_thick_line(&mut eng.canvas, eng.last_x, eng.last_y, x, y, w, eng.grid);
+                eng.last_x = x;
+                eng.last_y = y;
+            } else if eng.tool == "pen" {
+                draw_thick_line(&mut eng.canvas, eng.last_x, eng.last_y, x, y, eng.width, eng.color);
+                eng.active_stroke.push((x, y));
                 eng.last_x = x;
                 eng.last_y = y;
             } else if let Some(ref snap) = eng.snapshot {
@@ -2843,6 +3281,23 @@ fn main() -> Result<(), slint::PlatformError> {
             if eng.drawing {
                 eng.drawing = false;
                 eng.snapshot = None;
+                let col = eng.color_hex.clone();
+                let w = eng.width;
+                let sx = eng.start_x;
+                let sy = eng.start_y;
+                match eng.tool.as_str() {
+                    "pen" => {
+                        let pts = std::mem::take(&mut eng.active_stroke);
+                        if !pts.is_empty() {
+                            eng.ops.push(DrawOp::Polyline { pts, color: col, width: w });
+                        }
+                    }
+                    "line" => eng.ops.push(DrawOp::Line { x0: sx, y0: sy, x1: x, y1: y, color: col, width: w }),
+                    "arrow" => eng.ops.push(DrawOp::Arrow { x0: sx, y0: sy, x1: x, y1: y, color: col, width: w }),
+                    "rect" => eng.ops.push(DrawOp::Rect { x0: sx, y0: sy, x1: x, y1: y, color: col, width: w }),
+                    "ellipse" => eng.ops.push(DrawOp::Ellipse { x0: sx, y0: sy, x1: x, y1: y, color: col, width: w }),
+                    _ => {}
+                }
                 eng.push_history();
                 u.set_drawing_image(eng.to_slint_image());
             }
@@ -3002,14 +3457,684 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_w = ui.as_weak();
         let st_c = state.clone();
-        ui.on_flashcard_answer_requested(move |known| {
+        ui.on_flashcard_rate_requested(move |quality| {
             let Some(u) = ui_w.upgrade() else { return };
             let mut st = st_c.borrow_mut();
-            if known {
+            if let Some(ref deck) = st.active_deck {
+                let prev = st.storage.get_srs_card(&deck.id, st.active_rev_idx);
+                let today = Utc::now().date_naive();
+                let updated = sm2_review(prev.as_ref(), &deck.id, st.active_rev_idx, quality.clamp(0, 5) as u8, today);
+                let _ = st.storage.upsert_srs_card(&updated);
+            }
+            if quality >= 3 {
                 st.active_rev_score += 1;
             }
             st.active_rev_idx += 1;
+            sync_sidebar_and_subjects(&u, &mut st);
             render_revision_step(&u, &st);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_export_deck_anki_requested(move |deck_id, fmt| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let st = st_c.borrow();
+            let Some(deck) = st.decks.iter().find(|d| d.id == deck_id.as_str()) else {
+                return;
+            };
+            let export_dir = resolve_export_dir(&st.settings, &st.storage.data_dir);
+            let _ = fs::create_dir_all(&export_dir);
+            let stem = slugify_filename(&deck.title);
+            let res = if fmt == "apkg" {
+                export_deck_anki_apkg(deck).map(|b| (b, "apkg"))
+            } else {
+                Ok((export_deck_anki_csv(deck), "csv"))
+            };
+            match res {
+                Ok((bytes, ext)) => {
+                    let out = export_dir.join(format!("{stem}.{ext}"));
+                    match fs::write(&out, bytes) {
+                        Ok(_) => show_toast(&u, &tt, &format!("Anki exporté : {}", shorten_home_path(&out))),
+                        Err(e) => show_toast(&u, &tt, &format!("Erreur écriture : {e}")),
+                    }
+                }
+                Err(e) => show_toast(&u, &tt, &e),
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_draw_zoom_requested(move |delta| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            st.draw_zoom_pct = (st.draw_zoom_pct + delta).clamp(50, 220);
+            u.set_draw_zoom_pct(st.draw_zoom_pct);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_draw_export_svg_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let st = st_c.borrow();
+            let svg = st.draw_engine.export_svg();
+            let export_dir = resolve_export_dir(&st.settings, &st.storage.data_dir);
+            let _ = fs::create_dir_all(&export_dir);
+            let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+            let out = export_dir.join(format!("schema-{stamp}.svg"));
+            match fs::write(&out, svg) {
+                Ok(_) => show_toast(&u, &tt, &format!("SVG exporté : {}", shorten_home_path(&out))),
+                Err(e) => show_toast(&u, &tt, &format!("Erreur SVG : {e}")),
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_toggle_checkbox_requested(move |line_idx| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let idx = line_idx.max(0) as usize;
+            let raw = u.get_note_content().to_string();
+            let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+            if let Some(line) = lines.get_mut(idx) {
+                if let Some(pos) = line.find("[ ]") {
+                    line.replace_range(pos..pos + 3, "[x]");
+                } else if let Some(pos) = line.find("[x]") {
+                    line.replace_range(pos..pos + 3, "[ ]");
+                } else if let Some(pos) = line.find("[X]") {
+                    line.replace_range(pos..pos + 3, "[ ]");
+                }
+                let updated = lines.join("\n");
+                u.set_note_content(updated.into());
+                let mut st = st_c.borrow_mut();
+                sync_preview(&u, &st);
+                save_current_note(&u, &mut st);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_open_wikilink_requested(move |link_id| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            let id_str = link_id.to_string();
+            if let Some(title) = id_str.strip_prefix("new:") {
+                let subject = st
+                    .current_note
+                    .as_ref()
+                    .map(|n| n.subject.clone())
+                    .unwrap_or_else(|| "Général".to_string());
+                if let Ok(created) = st.storage.create_note(&NoteCreate {
+                    title: title.to_string(),
+                    subject,
+                    content: format!("# {title}\n\n"),
+                    tags: Vec::new(),
+                    kind: NoteKind::Cours,
+                }) {
+                    sync_sidebar_and_subjects(&u, &mut st);
+                    open_note_in_ui(&u, &mut st, &created.id);
+                    show_toast(&u, &tt, &format!("Page « {title} » créée via [[lien]]."));
+                }
+            } else {
+                if st.dirty_note {
+                    save_current_note(&u, &mut st);
+                }
+                open_note_in_ui(&u, &mut st, &id_str);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_set_filter_kind_requested(move |idx| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            st.filter_kind = match idx {
+                1 => Some(NoteKind::Cours),
+                2 => Some(NoteKind::Fiche),
+                3 => Some(NoteKind::Exercices),
+                _ => None,
+            };
+            u.set_filter_kind_index(idx);
+            sync_sidebar_and_subjects(&u, &mut st);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_set_filter_tag_requested(move |tag| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            let t = tag.trim().to_string();
+            if st.filter_tag.eq_ignore_ascii_case(&t) {
+                st.filter_tag.clear();
+            } else {
+                st.filter_tag = t;
+            }
+            u.set_filter_tag(st.filter_tag.as_str().into());
+            sync_sidebar_and_subjects(&u, &mut st);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_force_save_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            save_current_note(&u, &mut st_c.borrow_mut());
+            show_toast(&u, &tt, "Cours enregistré.");
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_cycle_tab_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            if st.open_tab_ids.len() <= 1 {
+                return;
+            }
+            let curr_id = st.current_note.as_ref().map(|n| n.id.clone()).unwrap_or_default();
+            let idx = st.open_tab_ids.iter().position(|id| id == &curr_id).unwrap_or(0);
+            let next_id = st.open_tab_ids[(idx + 1) % st.open_tab_ids.len()].clone();
+            if st.dirty_note {
+                save_current_note(&u, &mut st);
+            }
+            open_note_in_ui(&u, &mut st, &next_id);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_find_query_changed(move |q| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            let query = q.to_string();
+            let content = u.get_note_content().to_string();
+            st.find_matches.clear();
+            st.find_current = 0;
+            if !query.is_empty() {
+                let low_c = content.to_lowercase();
+                let low_q = query.to_lowercase();
+                let mut start = 0usize;
+                while let Some(pos) = low_c[start..].find(&low_q) {
+                    let abs = start + pos;
+                    st.find_matches.push((abs, abs + low_q.len()));
+                    start = abs + low_q.len().max(1);
+                }
+            }
+            let total = st.find_matches.len();
+            let cur = if total == 0 { 0 } else { 1 };
+            u.set_find_status(format!("{cur} / {total}").into());
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_find_next_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            if st.find_matches.is_empty() {
+                u.set_find_status("0 / 0".into());
+                return;
+            }
+            st.find_current = (st.find_current + 1) % st.find_matches.len();
+            u.set_find_status(format!("{} / {}", st.find_current + 1, st.find_matches.len()).into());
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_find_prev_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            if st.find_matches.is_empty() {
+                u.set_find_status("0 / 0".into());
+                return;
+            }
+            let len = st.find_matches.len();
+            st.find_current = (st.find_current + len - 1) % len;
+            u.set_find_status(format!("{} / {}", st.find_current + 1, len).into());
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_replace_one_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let q = u.get_find_query().to_string();
+            let rep = u.get_replace_query().to_string();
+            if q.is_empty() {
+                return;
+            }
+            let mut content = u.get_note_content().to_string();
+            if let Some(pos) = content.to_lowercase().find(&q.to_lowercase()) {
+                content.replace_range(pos..pos + q.len(), &rep);
+                u.set_note_content(content.into());
+                let mut st = st_c.borrow_mut();
+                sync_preview(&u, &st);
+                save_current_note(&u, &mut st);
+                u.invoke_find_query_changed(q.into());
+                show_toast(&u, &tt, "Occurrence remplacée.");
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_replace_all_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let q = u.get_find_query().to_string();
+            let rep = u.get_replace_query().to_string();
+            if q.is_empty() {
+                return;
+            }
+            let content = u.get_note_content().to_string();
+            let pat = regex::escape(&q);
+            if let Ok(re) = Regex::new(&format!("(?i){pat}")) {
+                let count = re.find_iter(&content).count();
+                if count > 0 {
+                    let replaced = re.replace_all(&content, rep.as_str()).to_string();
+                    u.set_note_content(replaced.into());
+                    let mut st = st_c.borrow_mut();
+                    sync_preview(&u, &st);
+                    save_current_note(&u, &mut st);
+                    u.invoke_find_query_changed(q.into());
+                    show_toast(&u, &tt, &format!("{count} occurrence(s) remplacée(s)."));
+                }
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_paste_or_import_image_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            // 1. Essayer l'image du presse-papiers (Ctrl+V / Ctrl+Shift+V)
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                if let Ok(img_data) = cb.get_image() {
+                    if let Some(rgba) = RgbaImage::from_raw(
+                        img_data.width as u32,
+                        img_data.height as u32,
+                        img_data.bytes.into_owned(),
+                    ) {
+                        let mut png = Vec::new();
+                        if image::DynamicImage::ImageRgba8(rgba)
+                            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+                            .is_ok()
+                        {
+                            if let Ok(fname) = st.storage.save_image_bytes(&png, "png", "capture") {
+                                let mut content = u.get_note_content().to_string();
+                                content.push_str(&format!("\n![Capture](/api/assets/{fname})\n"));
+                                u.set_note_content(content.into());
+                                sync_preview(&u, &st);
+                                save_current_note(&u, &mut st);
+                                show_toast(&u, &tt, "Capture collée depuis le presse-papiers !");
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            // 2. Sinon sélecteur de fichier image natif (zenity)
+            if let Ok(out) = Command::new("zenity")
+                .args([
+                    "--file-selection",
+                    "--title=Choisir une image à insérer",
+                    "--file-filter=Images | *.png *.jpg *.jpeg *.webp",
+                ])
+                .output()
+            {
+                if out.status.success() {
+                    let p_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let path = PathBuf::from(&p_str);
+                    if let Ok(bytes) = fs::read(&path) {
+                        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png");
+                        if let Ok(fname) = st.storage.save_image_bytes(&bytes, ext, "image") {
+                            let label = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Image");
+                            let mut content = u.get_note_content().to_string();
+                            content.push_str(&format!("\n![{label}](/api/assets/{fname})\n"));
+                            u.set_note_content(content.into());
+                            sync_preview(&u, &st);
+                            save_current_note(&u, &mut st);
+                            show_toast(&u, &tt, "Image importée et insérée !");
+                        }
+                    }
+                }
+            } else {
+                show_toast(&u, &tt, "Aucune image dans le presse-papiers.");
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_toggle_audio_record_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            if st.audio_recorder.is_recording() {
+                if let Some((fname, secs)) = st.audio_recorder.stop() {
+                    u.set_audio_recording(false);
+                    let mut content = u.get_note_content().to_string();
+                    content.push_str(&format!("\n[Mémo vocal ({secs}s)](/api/assets/{fname})\n"));
+                    u.set_note_content(content.into());
+                    sync_preview(&u, &st);
+                    save_current_note(&u, &mut st);
+                    show_toast(&u, &tt, &format!("Mémo vocal enregistré ({secs}s)."));
+                } else {
+                    u.set_audio_recording(false);
+                    show_toast(&u, &tt, "Enregistrement trop court ou vide.");
+                }
+            } else {
+                let assets_dir = st.storage.assets_dir.clone();
+                match st.audio_recorder.start(&assets_dir) {
+                    Ok(_) => {
+                        u.set_audio_recording(true);
+                        u.set_audio_elapsed_display("REC".into());
+                        show_toast(&u, &tt, "Enregistrement vocal démarré… Cliquez à nouveau pour stopper.");
+                    }
+                    Err(e) => show_toast(&u, &tt, &e),
+                }
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_play_audio_requested(move |fname| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let st = st_c.borrow();
+            if let Some(p) = st.storage.get_asset_path(&fname) {
+                match play_audio_file(&p) {
+                    Ok(_) => show_toast(&u, &tt, "Lecture du mémo vocal…"),
+                    Err(e) => show_toast(&u, &tt, &e),
+                }
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_import_local_doc_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let Ok(out) = Command::new("zenity")
+                .args([
+                    "--file-selection",
+                    "--title=Importer un PDF ou DOCX en Markdown",
+                    "--file-filter=Documents | *.pdf *.docx *.PDF *.DOCX",
+                ])
+                .output()
+            else {
+                show_toast(&u, &tt, "Zenity requis pour choisir un fichier PDF/DOCX.");
+                return;
+            };
+            if !out.status.success() {
+                return;
+            }
+            let p_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let path = PathBuf::from(&p_str);
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            let res = if ext == "docx" {
+                import_docx_to_markdown(&path)
+            } else {
+                import_pdf_to_markdown(&path)
+            };
+            match res {
+                Ok((title, content)) => {
+                    let mut st = st_c.borrow_mut();
+                    let sub_idx = u.get_note_subject_index().max(0) as usize;
+                    let subject = st.subjects.get(sub_idx).cloned().unwrap_or_else(|| "Général".to_string());
+                    if let Ok(created) = st.storage.create_note(&NoteCreate {
+                        title,
+                        subject,
+                        content,
+                        tags: vec![ext],
+                        kind: NoteKind::Cours,
+                    }) {
+                        sync_sidebar_and_subjects(&u, &mut st);
+                        open_note_in_ui(&u, &mut st, &created.id);
+                        show_toast(&u, &tt, "Document importé en Markdown !");
+                    }
+                }
+                Err(e) => show_toast(&u, &tt, &e),
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_open_trash_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            sync_sidebar_and_subjects(&u, &mut st_c.borrow_mut());
+            u.set_show_trash_modal(true);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_restore_trash_requested(move |tid| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            if let Ok(Some(restored)) = st.storage.restore_trash_item(&tid) {
+                sync_sidebar_and_subjects(&u, &mut st);
+                if restored.contains('/') {
+                    open_note_in_ui(&u, &mut st, &restored);
+                }
+                show_toast(&u, &tt, "Élément restauré !");
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_purge_trash_requested(move |tid| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            let _ = st.storage.purge_trash_item(&tid);
+            sync_sidebar_and_subjects(&u, &mut st);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_empty_trash_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            let count = st.storage.empty_trash().unwrap_or(0);
+            sync_sidebar_and_subjects(&u, &mut st);
+            show_toast(&u, &tt, &format!("{count} élément(s) supprimé(s) définitivement."));
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        ui.on_open_subject_manager_requested(move |sub| {
+            let Some(u) = ui_w.upgrade() else { return };
+            u.set_manage_subject_name(sub.clone());
+            u.set_manage_subject_rename_input(sub);
+            u.set_show_subject_modal(true);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_rename_subject_requested(move |old_name, new_name| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            match st.storage.rename_subject(&old_name, &new_name) {
+                Ok(moved) => {
+                    for (old_id, new_id) in &moved {
+                        for id in &mut st.open_tab_ids {
+                            if id == old_id { *id = new_id.clone(); }
+                        }
+                        for id in &mut st.pinned_note_ids {
+                            if id == old_id { *id = new_id.clone(); }
+                        }
+                        if st.current_note.as_ref().map(|n| &n.id) == Some(old_id) {
+                            if let Ok(Some(fresh)) = st.storage.get_note(new_id) {
+                                st.current_note = Some(fresh);
+                                u.set_current_subject(new_name.clone());
+                            }
+                        }
+                    }
+                    u.set_show_subject_modal(false);
+                    sync_sidebar_and_subjects(&u, &mut st);
+                    show_toast(&u, &tt, &format!("Matière renommée en « {new_name} »."));
+                }
+                Err(e) => show_toast(&u, &tt, &e),
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_export_subject_polycopie_requested(move |subject, fmt| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            if st.dirty_note {
+                save_current_note(&u, &mut st);
+            }
+            let metas = st.storage.list_notes(Some(&subject)).unwrap_or_default();
+            let mut details = Vec::new();
+            for m in metas {
+                if let Ok(Some(d)) = st.storage.get_note(&m.id) {
+                    details.push(d);
+                }
+            }
+            if details.is_empty() {
+                show_toast(&u, &tt, "Aucun cours dans cette matière.");
+                return;
+            }
+            let export_dir = resolve_export_dir(&st.settings, &st.storage.data_dir);
+            let _ = fs::create_dir_all(&export_dir);
+            let stem = slugify_filename(&format!("polycopie-{subject}"));
+            let res = if fmt == "docx" {
+                export_subject_polycopie_docx(&subject, &details, &st.storage).map(|b| (b, "docx"))
+            } else {
+                export_subject_polycopie_pdf(&subject, &details, &st.storage).map(|b| (b, "pdf"))
+            };
+            match res {
+                Ok((bytes, ext)) => {
+                    let out = export_dir.join(format!("{stem}.{ext}"));
+                    match fs::write(&out, bytes) {
+                        Ok(_) => {
+                            u.set_show_subject_modal(false);
+                            show_toast(&u, &tt, &format!("Polycopié exporté : {}", shorten_home_path(&out)));
+                        }
+                        Err(e) => show_toast(&u, &tt, &e.to_string()),
+                    }
+                }
+                Err(e) => show_toast(&u, &tt, &e),
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_trash_subject_requested(move |subject| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            if let Ok(Some(_)) = st.storage.move_subject_to_trash(&subject) {
+                u.set_show_subject_modal(false);
+                sync_sidebar_and_subjects(&u, &mut st);
+                if st.current_note.as_ref().map(|n| n.subject == subject.as_str()).unwrap_or(false) {
+                    st.current_note = None;
+                    u.set_has_current_note(false);
+                    u.set_active_screen(0);
+                }
+                show_toast(&u, &tt, &format!("Matière « {subject} » déplacée en corbeille."));
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        ui.on_open_backup_requested(move || {
+            if let Some(u) = ui_w.upgrade() {
+                u.set_backup_status("".into());
+                u.set_show_backup_modal(true);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_export_backup_zip_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let st = st_c.borrow();
+            let export_dir = resolve_export_dir(&st.settings, &st.storage.data_dir);
+            let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+            let dest = export_dir.join(format!("cahier-backup-{stamp}.zip"));
+            match export_full_backup_zip(&st.storage.data_dir, &dest) {
+                Ok(n) => u.set_backup_status(format!("Sauvegarde créée ({n} fichiers) : {}", shorten_home_path(&dest)).into()),
+                Err(e) => u.set_backup_status(e.into()),
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_choose_sync_dir_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let cur = resolve_export_dir(&st_c.borrow().settings, &st_c.borrow().storage.data_dir);
+            if let NativeDirPick::Selected(dir) = pick_directory_native(&cur) {
+                let mut st = st_c.borrow_mut();
+                st.settings.sync_dir = Some(dir.display().to_string());
+                let _ = st.storage.save_settings(&st.settings);
+                u.set_sync_dir_display(shorten_home_path(&dir).into());
+                u.set_backup_status("Dossier de synchronisation configuré.".into());
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_sync_folder_now_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let st = st_c.borrow();
+            let Some(ref target) = st.settings.sync_dir else {
+                u.set_backup_status("Choisissez d'abord un dossier de synchronisation.".into());
+                return;
+            };
+            match sync_to_folder(&st.storage.data_dir, std::path::Path::new(target)) {
+                Ok(n) => u.set_backup_status(format!("Synchronisé ({n} fichiers copiés).").into()),
+                Err(e) => u.set_backup_status(e.into()),
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_git_snapshot_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let st = st_c.borrow();
+            match git_snapshot_data_dir(&st.storage.data_dir) {
+                Ok(msg) | Err(msg) => u.set_backup_status(msg.into()),
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        ui.on_open_prefs_requested(move || {
+            if let Some(u) = ui_w.upgrade() {
+                u.set_show_prefs_modal(true);
+            }
         });
     }
     {
@@ -3053,6 +4178,15 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_revision_back_to_list(move || {
             if let Some(u) = ui_w.upgrade() {
                 u.set_revision_mode(0);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        ui.on_prefs_changed(move || {
+            if let Some(u) = ui_w.upgrade() {
+                persist_ui_settings(&u, &mut st_c.borrow_mut());
             }
         });
     }

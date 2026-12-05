@@ -28,16 +28,18 @@ export struct ApplePalette {
 
 export global ThemeHelper {
     // mode: 0 = Clair (macOS Light), 1 = Sombre (macOS Dark), 2 = Couleur (macOS Tinted)
-    pure public function palette(mode: int) -> ApplePalette {
+    // high_contrast: renforce les bordures et le contraste AA -> AAA
+    // dyslexia: teinte crème douce anti-éblouissement (en mode clair/couleur)
+    pure public function palette(mode: int, high_contrast: bool, dyslexia: bool) -> ApplePalette {
         mode == 1 ? {
-            bg: #111113,
-            surface: #1c1c1e,
+            bg: high_contrast ? #000000 : #111113,
+            surface: high_contrast ? #141416 : #1c1c1e,
             hover: #2c2c2e,
             pressed: #3a3a3c,
-            border: #38383a,
-            text: #f5f5f7,
-            text_secondary: #a1a1a6,
-            text_muted: #8e8e93,
+            border: high_contrast ? #636366 : #38383a,
+            text: #ffffff,
+            text_secondary: high_contrast ? #d1d1d6 : #a1a1a6,
+            text_muted: high_contrast ? #aeaeb2 : #8e8e93,
             accent: #0a84ff,
             accent_hover: #2492ff,
             accent_pressed: #0070e0,
@@ -47,13 +49,13 @@ export global ThemeHelper {
             danger_soft: #ff453a24,
             primary_text: #ffffff,
         } : (mode == 2 ? {
-            bg: #f6f9ff,
-            surface: #eaf1fb,
-            hover: #dfe9f8,
+            bg: dyslexia ? #f8f5ea : #f6f9ff,
+            surface: dyslexia ? #efeadd : #eaf1fb,
+            hover: dyslexia ? #e7e1d1 : #dfe9f8,
             pressed: #d1e0f5,
-            border: #cfddf2,
-            text: #14213d,
-            text_secondary: #4a5d7c,
+            border: high_contrast ? #6d89b3 : #cfddf2,
+            text: high_contrast ? #081226 : #14213d,
+            text_secondary: high_contrast ? #233859 : #4a5d7c,
             text_muted: #647899,
             accent: #007aff,
             accent_hover: #006ae0,
@@ -64,14 +66,14 @@ export global ThemeHelper {
             danger_soft: #ff3b3016,
             primary_text: #ffffff,
         } : {
-            bg: #ffffff,
-            surface: #f5f5f7,
-            hover: #f2f2f7,
+            bg: dyslexia ? #fdfbf2 : #ffffff,
+            surface: dyslexia ? #f4efe0 : #f5f5f7,
+            hover: dyslexia ? #ece6d4 : #f2f2f7,
             pressed: #e5e5ea,
-            border: #e5e5ea,
-            text: #1d1d1f,
-            text_secondary: #6e6e73,
-            text_muted: #86868b,
+            border: high_contrast ? #8e8e93 : #e5e5ea,
+            text: high_contrast ? #000000 : #1d1d1f,
+            text_secondary: high_contrast ? #3a3a3c : #6e6e73,
+            text_muted: high_contrast ? #48484a : #86868b,
             accent: #007aff,
             accent_hover: #006ae0,
             accent_pressed: #0059bf,

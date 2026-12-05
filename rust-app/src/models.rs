@@ -361,6 +361,11 @@ pub struct AppSettings {
     pub pinned_note_ids: Vec<String>,
     pub open_tab_ids: Vec<String>,
     pub export_dir: Option<String>,
+    pub sync_dir: Option<String>,
+    pub editor_font_size: u32,
+    pub reading_width: u32,
+    pub high_contrast: bool,
+    pub dyslexia_mode: bool,
 }
 
 impl Default for AppSettings {
@@ -387,8 +392,51 @@ impl Default for AppSettings {
             pinned_note_ids: Vec::new(),
             open_tab_ids: Vec::new(),
             export_dir: None,
+            sync_dir: None,
+            editor_font_size: 14,
+            reading_width: 820,
+            high_contrast: false,
+            dyslexia_mode: false,
         }
     }
+}
+
+/// Élément déplacé dans la corbeille locale (`data/trash/`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashItem {
+    pub id: String,
+    pub item_type: String, // "note" | "subject"
+    pub original_id: String,
+    pub title: String,
+    pub subject: String,
+    pub trash_path: String,
+    pub deleted_at: String,
+}
+
+/// État SM-2 d'une carte de révision (flashcard ou question QCM).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SrsCardState {
+    pub deck_id: String,
+    pub card_index: usize,
+    pub repetitions: u32,
+    pub interval_days: u32,
+    pub ease_factor: f64,
+    pub due_date: String,
+    pub last_reviewed: String,
+    pub total_reviews: u32,
+    pub total_correct: u32,
+}
+
+/// Statistiques de progression et préparation par matière.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubjectProgress {
+    pub subject: String,
+    pub note_count: usize,
+    pub focus_minutes: u32,
+    pub total_cards: usize,
+    pub due_cards: usize,
+    pub mastery_pct: u32,
+    pub readiness_pct: u32,
 }
 
 /// Anomalie orthographique ou grammaticale détectée par LanguageTool.

@@ -1,18 +1,20 @@
 import { ScrollView, LineEdit, TextEdit, CheckBox, ComboBox, Slider, Palette } from "std-widgets.slint";
 import { ApplePalette, ThemeHelper, AppleBtn, AppleIconBtn, AppleSegment } from "theme.slint";
 import {
-    SidebarEntry, OpenTabItem, PreviewBlock, OutlineItem, CommandItem,
+    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData,
+    PreviewBlock, LinkItem, OutlineItem, CommandItem,
     RecentNoteCard, PickerNoteItem, GrammarSuggestionItem,
-    SymbolItem, DeckSummaryItem, SearchHitItem
+    SymbolItem, DeckSummaryItem, SearchHitItem, TrashEntry, SubjectStatItem
 } from "types.slint";
 import { AppleHome } from "dashboard.slint";
 import { CommandPaletteOverlay } from "overlays.slint";
 
 export {
     Palette,
-    SidebarEntry, OpenTabItem, PreviewBlock, OutlineItem, CommandItem,
+    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData,
+    PreviewBlock, LinkItem, OutlineItem, CommandItem,
     RecentNoteCard, PickerNoteItem, GrammarSuggestionItem,
-    SymbolItem, DeckSummaryItem, SearchHitItem
+    SymbolItem, DeckSummaryItem, SearchHitItem, TrashEntry, SubjectStatItem
 }
 
 // === FENÊTRE PRINCIPALE — CAHIER (macOS / iOS APPLE HIG) ===
@@ -29,8 +31,12 @@ export component AppWindow inherits Window {
     min-width: 960px;
     min-height: 640px;
 
-    // --- Thème & mise en page ---
+    // --- Thème, typographie & accessibilité ---
     in-out property <int> theme_mode: 0; // 0: Clair, 1: Sombre, 2: Couleur macOS
+    in-out property <int> editor_font_size: 14;
+    in-out property <int> reading_width: 820;
+    in-out property <bool> high_contrast: false;
+    in-out property <bool> dyslexia_mode: false;
     in-out property <bool> sidebar_collapsed: false;
     in-out property <bool> focus_mode: false;
     in-out property <bool> show_outline_panel: false;
@@ -40,8 +46,9 @@ export component AppWindow inherits Window {
     callback toggle_focus_mode_requested();
     callback toggle_outline_requested();
     callback open_home_requested();
+    callback prefs_changed();
 
-    private property <ApplePalette> t: ThemeHelper.palette(root.theme_mode);
+    private property <ApplePalette> t: ThemeHelper.palette(root.theme_mode, root.high_contrast, root.dyslexia_mode);
     background: root.t.bg;
 
     // --- Accueil minimaliste & Favoris (Épinglés) ---
@@ -70,24 +77,40 @@ export component AppWindow inherits Window {
     callback command_query_changed(string);
     callback execute_command_requested(string);
 
-    // --- Inspecteur Outline & Stats ---
+    // --- Inspecteur Outline, Stats & Liens [[...]] ---
     in property <[OutlineItem]> outline_items: [];
     in property <int> stat_words: 0;
     in property <int> stat_read_minutes: 1;
     in property <int> stat_schemas: 0;
     in property <int> stat_code_blocks: 0;
+    in property <[LinkItem]> outgoing_links: [];
+    in property <[LinkItem]> backlinks: [];
+    in property <[string]> current_note_tags_list: [];
+    callback open_wikilink_requested(string);
+    callback toggle_checkbox_requested(int);
+    callback play_audio_requested(string);
 
-    // --- Sidebar & Recherche FTS5 ---
+    // --- Sidebar, Filtres & Recherche FTS5 ---
     in-out property <string> search_query: "";
     in property <[SearchHitItem]> search_hits: [];
     in property <[SidebarEntry]> sidebar_entries: [];
     in property <int> revisions_count: 0;
+    in property <int> trash_count: 0;
+    in-out property <int> filter_kind_index: 0; // 0: Tous, 1: Cours, 2: Fiche, 3: Exos
+    in-out property <string> filter_tag: "";
 
     callback search_changed(string);
     callback open_search_hit(string);
+    callback set_filter_kind_requested(int);
+    callback set_filter_tag_requested(string);
     callback new_note_requested();
     callback open_prompt_modal(int);
     callback open_revisions_requested();
+    callback import_local_doc_requested();
+    callback open_trash_requested();
+    callback open_backup_requested();
+    callback open_prefs_requested();
+    callback open_subject_manager_requested(string);
     callback reindex_requested();
     callback new_subject_requested();
     callback toggle_subject_collapsed(string);
@@ -128,6 +151,50 @@ export component AppWindow inherits Window {
     in-out property <string> note_content: "";
     in property <[string]> grammar_lang_options: ["FR", "EN"];
     in-out property <int> grammar_lang_index: 0;
+
+    // --- Recherche & Remplacement dans la page (Ctrl+F / Ctrl+H) ---
+    in-out property <bool> show_find_bar: false;
+    in-out property <string> find_query: "";
+    in-out property <string> replace_query: "";
+    in property <string> find_status: "0 / 0";
+    callback find_query_changed(string);
+    callback find_next_requested();
+    callback find_prev_requested();
+    callback replace_one_requested();
+    callback replace_all_requested();
+
+    // --- Mémo vocal & Images ---
+    in property <bool> audio_recording: false;
+    in property <string> audio_elapsed_display: "00:00";
+    callback toggle_audio_record_requested();
+    callback paste_or_import_image_requested();
+    callback force_save_requested();
+    callback cycle_tab_requested();
+
+    // --- Modales Corbeille, Matière, Sauvegarde, Préférences ---
+    in-out property <bool> show_trash_modal: false;
+    in property <[TrashEntry]> trash_items: [];
+    callback restore_trash_requested(string);
+    callback purge_trash_requested(string);
+    callback empty_trash_requested();
+
+    in-out property <bool> show_subject_modal: false;
+    in-out property <string> manage_subject_name: "";
+    in-out property <string> manage_subject_rename_input: "";
+    callback rename_subject_requested(string, string);
+    callback export_subject_polycopie_requested(string, string);
+    callback trash_subject_requested(string);
+
+    in-out property <bool> show_backup_modal: false;
+    in property <string> sync_dir_display: "Non configuré";
+    in property <string> backup_status: "";
+    callback export_backup_zip_requested();
+    callback choose_sync_dir_requested();
+    callback sync_folder_now_requested();
+    callback git_snapshot_requested();
+
+    in-out property <bool> show_prefs_modal: false;
+    in-out property <bool> show_save_status_dummy: false;
 
     callback note_title_edited(string);
     callback note_subject_changed(string);
@@ -213,6 +280,7 @@ export component AppWindow inherits Window {
     in-out property <string> draw_color: "#1d1d1f";
     in-out property <float> draw_width: 4;
     in-out property <bool> draw_grid: true;
+    in property <int> draw_zoom_pct: 100;
     in property <image> drawing_image;
     in-out property <string> draw_caption: "";
     in-out property <string> draw_text_stamp: "";
@@ -221,6 +289,8 @@ export component AppWindow inherits Window {
     callback draw_color_changed(string);
     callback draw_width_changed(float);
     callback draw_grid_changed(bool);
+    callback draw_zoom_requested(int);
+    callback draw_export_svg_requested();
     callback draw_undo_requested();
     callback draw_redo_requested();
     callback draw_clear_requested();
@@ -230,10 +300,12 @@ export component AppWindow inherits Window {
     callback draw_delete_requested();
     callback draw_insert_requested();
 
-    // --- Modale Révisions ---
+    // --- Modale Révisions, SM-2 & Statistiques ---
     in-out property <bool> show_revisions_modal: false;
+    in-out property <int> revision_tab: 0; // 0: Decks, 1: Statistiques
     in-out property <int> revision_mode: 0;
     in property <[DeckSummaryItem]> decks: [];
+    in property <[SubjectStatItem]> subject_stats: [];
     in property <string> revision_deck_title: "";
     in property <int> revision_current_index: 0;
     in property <int> revision_total_count: 0;
@@ -242,6 +314,10 @@ export component AppWindow inherits Window {
     in property <string> flashcard_front: "";
     in property <string> flashcard_back: "";
     in-out property <bool> flashcard_flipped: false;
+    in property <string> srs_label_again: "1 j";
+    in property <string> srs_label_hard: "1 j";
+    in property <string> srs_label_good: "6 j";
+    in property <string> srs_label_easy: "4 j";
     in property <string> qcm_question: "";
     in property <string> qcm_choice_a: "";
     in property <string> qcm_choice_b: "";
@@ -253,17 +329,20 @@ export component AppWindow inherits Window {
 
     callback start_deck_requested(string);
     callback delete_deck_requested(string);
-    callback flashcard_answer_requested(bool);
+    callback export_deck_anki_requested(string, string); // id, "apkg" | "csv"
+    callback flashcard_rate_requested(int); // 0=Again, 3=Hard, 4=Good, 5=Easy
     callback qcm_select_choice(int);
     callback qcm_next_requested();
     callback revision_restart_requested();
     callback revision_back_to_list();
 
-    // --- Modale Création Page / Matière ---
+    // --- Modale Création Page / Matière (+ Templates) ---
     in-out property <bool> show_create_dialog: false;
     in-out property <int> create_dialog_mode: 0;
     in-out property <string> create_dialog_title: "";
     in-out property <int> create_dialog_subject_index: 0;
+    in property <[string]> template_options: ["Page vide", "Fiche de cours", "Compte-rendu de TP", "Fiche de révision", "Annale d'examen"];
+    in-out property <int> create_dialog_template_index: 0;
 
     callback create_dialog_confirmed();
     callback create_dialog_cancelled();
@@ -272,7 +351,7 @@ export component AppWindow inherits Window {
     in property <string> toast_message: "";
     in-out property <bool> show_toast: false;
 
-    // === CAPTURE CLAVIER GLOBALE (Ctrl+K, Escape) ===
+    // === CAPTURE CLAVIER GLOBALE (Ctrl+K, F, H, B, I, S, N, W, Tab, Shift+V, Esc) ===
     FocusScope {
         width: 100%;
         height: 100%;
@@ -284,11 +363,58 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
+            if (event.modifiers.control && (event.text == "f" || event.text == "F" || event.text == "h" || event.text == "H")) {
+                if (root.active_screen == 1 && root.has_current_note) {
+                    root.show_find_bar = true;
+                    return accept;
+                }
+            }
+            if (event.modifiers.control && (event.text == "b" || event.text == "B")) {
+                if (root.active_screen == 1 && root.has_current_note) {
+                    root.insert_markdown_requested("bold");
+                    return accept;
+                }
+            }
+            if (event.modifiers.control && (event.text == "i" || event.text == "I")) {
+                if (root.active_screen == 1 && root.has_current_note) {
+                    root.insert_markdown_requested("italic");
+                    return accept;
+                }
+            }
+            if (event.modifiers.control && (event.text == "s" || event.text == "S")) {
+                root.force_save_requested();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "n" || event.text == "N")) {
+                root.new_note_requested();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "w" || event.text == "W")) {
+                if (root.active_screen == 1 && root.has_current_note) {
+                    root.cycle_tab_requested();
+                    return accept;
+                }
+            }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "v" || event.text == "V")) {
+                if (root.active_screen == 1 && root.has_current_note) {
+                    root.paste_or_import_image_requested();
+                    return accept;
+                }
+            }
+            if (event.modifiers.control && event.text == Key.Tab) {
+                root.cycle_tab_requested();
+                return accept;
+            }
             if (event.text == Key.Escape) {
                 if (root.show_command_palette) { root.show_command_palette = false; return accept; }
                 if (root.show_more_menu) { root.show_more_menu = false; return accept; }
+                if (root.show_find_bar) { root.show_find_bar = false; return accept; }
                 if (root.show_create_dialog) { root.show_create_dialog = false; return accept; }
                 if (root.show_export_dir_dialog) { root.show_export_dir_dialog = false; return accept; }
+                if (root.show_trash_modal) { root.show_trash_modal = false; return accept; }
+                if (root.show_subject_modal) { root.show_subject_modal = false; return accept; }
+                if (root.show_backup_modal) { root.show_backup_modal = false; return accept; }
+                if (root.show_prefs_modal) { root.show_prefs_modal = false; return accept; }
                 if (root.show_prompt_modal) { root.show_prompt_modal = false; return accept; }
                 if (root.show_drawing_modal) { root.show_drawing_modal = false; return accept; }
                 if (root.show_revisions_modal) { root.show_revisions_modal = false; return accept; }
@@ -346,6 +472,12 @@ export component AppWindow inherits Window {
                                 root.active_screen = 0;
                                 root.open_home_requested();
                             }
+                        }
+                        AppleIconBtn {
+                            icon: "⚙";
+                            active: root.show_prefs_modal;
+                            theme: root.t;
+                            clicked => { root.open_prefs_requested(); }
                         }
                         AppleIconBtn {
                             icon: root.theme_mode == 1 ? "☾" : (root.theme_mode == 2 ? "◐" : "☀");
@@ -408,7 +540,22 @@ export component AppWindow inherits Window {
                     }
 
                     Rectangle {
-                        height: 32px;
+                        height: 30px;
+                        border-radius: 10px;
+                        background: n2-loc.pressed ? root.t.pressed : (n2-loc.has-hover ? root.t.hover : transparent);
+                        n2-loc := TouchArea { mouse-cursor: pointer; clicked => { root.import_local_doc_requested(); } }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            alignment: start;
+                            Text { width: 16px; text: "⇣"; font-size: 13px; color: root.t.text_secondary; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { text: "Importer PDF / DOCX"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
                         border-radius: 10px;
                         background: n2.pressed ? root.t.pressed : (n2.has-hover ? root.t.hover : transparent);
                         n2 := TouchArea {
@@ -425,18 +572,19 @@ export component AppWindow inherits Window {
                             spacing: 8px;
                             alignment: start;
                             Text { width: 16px; text: "⇄"; font-size: 13px; color: root.t.text_secondary; horizontal-alignment: center; vertical-alignment: center; }
-                            Text { text: "Convertir PDF / DOCX"; font-size: 13.5px; color: root.t.text; vertical-alignment: center; }
+                            Text { text: "Convertir (Gemini)"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
                         }
                     }
 
                     Rectangle {
-                        height: 32px;
+                        height: 30px;
                         border-radius: 10px;
                         background: n3.pressed ? root.t.pressed : (n3.has-hover ? root.t.hover : transparent);
                         n3 := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
                                 root.revision_mode = 0;
+                                root.revision_tab = 0;
                                 root.show_revisions_modal = true;
                                 root.open_revisions_requested();
                             }
@@ -449,14 +597,45 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 alignment: start;
                                 Text { width: 16px; text: "◫"; font-size: 13px; color: root.t.text_secondary; horizontal-alignment: center; vertical-alignment: center; }
-                                Text { text: "Révisions"; font-size: 13.5px; color: root.t.text; vertical-alignment: center; }
+                                Text { text: "Révisions & Stats"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
                             }
                             Text {
                                 text: root.revisions_count;
                                 font-size: 12px;
                                 font-weight: 600;
-                                color: root.t.text_secondary;
+                                color: root.t.accent;
                                 vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 28px;
+                            border-radius: 10px;
+                            background: n4.pressed ? root.t.pressed : (n4.has-hover ? root.t.hover : transparent);
+                            n4 := TouchArea { mouse-cursor: pointer; clicked => { root.open_trash_requested(); } }
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: space-between;
+                                Text { text: "Corbeille"; font-size: 12px; color: root.t.text_secondary; vertical-alignment: center; }
+                                if root.trash_count > 0 : Text { text: root.trash_count; font-size: 11px; font-weight: 600; color: root.t.danger; vertical-alignment: center; }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 28px;
+                            border-radius: 10px;
+                            background: n5.pressed ? root.t.pressed : (n5.has-hover ? root.t.hover : transparent);
+                            n5 := TouchArea { mouse-cursor: pointer; clicked => { root.open_backup_requested(); } }
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: center;
+                                Text { text: "Sauvegarde"; font-size: 12px; color: root.t.text_secondary; vertical-alignment: center; }
                             }
                         }
                     }
@@ -502,6 +681,42 @@ export component AppWindow inherits Window {
                         }
                     }
                     Rectangle { height: 1px; background: root.t.border; }
+                }
+
+                // Filtres par type & tag
+                VerticalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        height: 28px;
+                        border-radius: 8px;
+                        background: root.t.bg;
+                        border-width: 1px;
+                        border-color: root.t.border;
+                        HorizontalLayout {
+                            padding: 2px;
+                            spacing: 2px;
+                            AppleSegment { horizontal-stretch: 1; label: "Tous"; active: root.filter_kind_index == 0; theme: root.t; clicked => { root.set_filter_kind_requested(0); } }
+                            AppleSegment { horizontal-stretch: 1; label: "Cours"; active: root.filter_kind_index == 1; theme: root.t; clicked => { root.set_filter_kind_requested(1); } }
+                            AppleSegment { horizontal-stretch: 1; label: "Fiche"; active: root.filter_kind_index == 2; theme: root.t; clicked => { root.set_filter_kind_requested(2); } }
+                            AppleSegment { horizontal-stretch: 1; label: "Exos"; active: root.filter_kind_index == 3; theme: root.t; clicked => { root.set_filter_kind_requested(3); } }
+                        }
+                    }
+
+                    if root.filter_tag != "" : Rectangle {
+                        height: 26px;
+                        border-radius: 8px;
+                        background: root.t.accent_soft;
+                        border-width: 1px;
+                        border-color: root.t.accent;
+                        ft-ta := TouchArea { mouse-cursor: pointer; clicked => { root.set_filter_tag_requested(""); } }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: space-between;
+                            Text { text: @tr("#{}", root.filter_tag); font-size: 12px; font-weight: 600; color: root.t.accent; vertical-alignment: center; }
+                            Text { text: "✕"; font-size: 11px; color: root.t.accent; vertical-alignment: center; }
+                        }
+                    }
                 }
 
                 // En-tête Matières
@@ -560,11 +775,20 @@ export component AppWindow inherits Window {
                                     Text { text: entry.collapsed ? "▸" : "▾"; font-size: 11px; color: root.t.text_muted; vertical-alignment: center; }
                                     Text { text: entry.subject; font-size: 12.5px; font-weight: 600; color: root.t.text_secondary; vertical-alignment: center; overflow: elide; }
                                 }
-                                AppleIconBtn {
-                                    icon: "+";
-                                    size: 22px;
-                                    theme: root.t;
-                                    clicked => { root.new_note_in_subject(entry.subject); }
+                                HorizontalLayout {
+                                    spacing: 2px;
+                                    AppleIconBtn {
+                                        icon: "✎";
+                                        size: 22px;
+                                        theme: root.t;
+                                        clicked => { root.open_subject_manager_requested(entry.subject); }
+                                    }
+                                    AppleIconBtn {
+                                        icon: "+";
+                                        size: 22px;
+                                        theme: root.t;
+                                        clicked => { root.new_note_in_subject(entry.subject); }
+                                    }
                                 }
                             }
 
@@ -980,16 +1204,17 @@ export component AppWindow inherits Window {
                                     AppleBtn { y: 5px; label: "H2"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.insert_markdown_requested("h2"); } }
                                     AppleBtn { y: 5px; label: "H3"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.insert_markdown_requested("h3"); } }
                                     AppleBtn { y: 5px; label: "Gras"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.insert_markdown_requested("bold"); } }
-                                    AppleBtn { y: 5px; label: "Citation"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.insert_markdown_requested("quote"); } }
                                     AppleBtn { y: 5px; label: "Code"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.insert_markdown_requested("code"); } }
-                                    AppleBtn { y: 5px; label: "$x$"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.insert_markdown_requested("math-inline"); } }
                                     AppleBtn { y: 5px; label: "$$"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.insert_markdown_requested("math-block"); } }
+                                    AppleBtn { y: 5px; label: "Tab"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.insert_markdown_requested("table"); } }
+                                    AppleBtn { y: 5px; label: "Case"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.insert_markdown_requested("checkbox"); } }
+                                    AppleBtn { y: 5px; label: "Note"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.insert_markdown_requested("callout"); } }
 
                                     Rectangle { y: 10px; width: 1px; height: 20px; background: root.t.border; }
 
                                     AppleBtn {
                                         y: 5px;
-                                        label: "Ω Symboles";
+                                        label: "Ω";
                                         compact: true;
                                         variant: "ghost";
                                         active: root.show_symbols_panel;
@@ -1010,14 +1235,37 @@ export component AppWindow inherits Window {
                                             root.open_drawing_requested();
                                         }
                                     }
+                                    AppleBtn {
+                                        y: 5px;
+                                        label: "Img";
+                                        compact: true;
+                                        variant: "ghost";
+                                        theme: root.t;
+                                        clicked => { root.paste_or_import_image_requested(); }
+                                    }
+                                    AppleBtn {
+                                        y: 5px;
+                                        label: root.audio_recording ? @tr("● {}", root.audio_elapsed_display) : "Mémo";
+                                        compact: true;
+                                        variant: root.audio_recording ? "danger" : "ghost";
+                                        theme: root.t;
+                                        clicked => { root.toggle_audio_record_requested(); }
+                                    }
                                 }
 
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: 6px;
                                     alignment: end;
 
+                                    AppleIconBtn {
+                                        y: 5px;
+                                        icon: "⌕";
+                                        active: root.show_find_bar;
+                                        theme: root.t;
+                                        clicked => { root.show_find_bar = !root.show_find_bar; }
+                                    }
                                     ComboBox {
-                                        width: 72px;
+                                        width: 68px;
                                         height: 28px;
                                         model: root.grammar_lang_options;
                                         current-index <=> root.grammar_lang_index;
@@ -1180,6 +1428,44 @@ export component AppWindow inherits Window {
                             }
                         }
 
+                        // Barre Recherche & Remplacement (Ctrl+F / Ctrl+H)
+                        if root.show_find_bar : Rectangle {
+                            horizontal-stretch: 1;
+                            height: 44px;
+                            border-radius: 10px;
+                            background: root.t.surface;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                alignment: start;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    height: 30px;
+                                    text <=> root.find_query;
+                                    placeholder-text: "Rechercher dans le cours...";
+                                    font-size: 12.5px;
+                                    edited(val) => { root.find_query_changed(val); }
+                                    accepted => { root.find_next_requested(); }
+                                }
+                                Text { text: root.find_status; font-size: 12px; color: root.t.text_secondary; vertical-alignment: center; }
+                                AppleBtn { label: "▲"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.find_prev_requested(); } }
+                                AppleBtn { label: "▼"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.find_next_requested(); } }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    height: 30px;
+                                    text <=> root.replace_query;
+                                    placeholder-text: "Remplacer par...";
+                                    font-size: 12.5px;
+                                }
+                                AppleBtn { label: "Remplacer"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.replace_one_requested(); } }
+                                AppleBtn { label: "Tout"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.replace_all_requested(); } }
+                                AppleIconBtn { icon: "✕"; size: 26px; theme: root.t; clicked => { root.show_find_bar = false; } }
+                            }
+                        }
+
                         // Workspace Éditeur + Aperçu + Plan (espacement 12px)
                         HorizontalLayout {
                             horizontal-stretch: 1;
@@ -1201,7 +1487,7 @@ export component AppWindow inherits Window {
                                     height: 100%;
                                     text <=> root.note_content;
                                     placeholder-text: "Commencez à écrire votre cours en Markdown...";
-                                    font-size: 14px;
+                                    font-size: root.editor_font_size * 1px;
                                     wrap: word-wrap;
                                     edited(val) => { root.note_content_edited(val); }
                                 }
@@ -1221,118 +1507,308 @@ export component AppWindow inherits Window {
                                     width: 100%;
                                     height: 100%;
 
-                                    VerticalLayout {
+                                    HorizontalLayout {
                                         width: sv-prev.visible-width;
-                                        padding: 24px;
-                                        spacing: 12px;
-                                        alignment: start;
+                                        alignment: center;
 
-                                        if root.preview_blocks.length == 0 : Text {
-                                            text: "Aperçu du cours et de vos schémas.";
-                                            font-size: 13.5px;
-                                            color: root.t.text_secondary;
-                                        }
+                                        VerticalLayout {
+                                            width: Math.min(root.reading_width * 1px, sv-prev.visible-width);
+                                            padding: 24px;
+                                            spacing: 12px;
+                                            alignment: start;
 
-                                        for blk in root.preview_blocks : VerticalLayout {
-                                            spacing: 4px;
-
-                                            if blk.kind == "h1" : Text { text: blk.text; font-size: 22px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
-
-                                            if blk.kind == "h2" : VerticalLayout {
-                                                padding-top: 8px;
-                                                spacing: 6px;
-                                                Text { text: blk.text; font-size: 18px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
-                                                Rectangle { height: 1px; background: root.t.border; }
+                                            if root.preview_blocks.length == 0 : Text {
+                                                text: "Aperçu du cours et de vos schémas.";
+                                                font-size: root.editor_font_size * 1px;
+                                                color: root.t.text_secondary;
                                             }
 
-                                            if blk.kind == "h3" : Text { text: blk.text; font-size: 15px; font-weight: 600; color: root.t.text; wrap: word-wrap; }
+                                            for blk in root.preview_blocks : VerticalLayout {
+                                                spacing: 4px;
 
-                                            if blk.kind == "paragraph" : Text { text: blk.text; font-size: 14px; color: root.t.text; wrap: word-wrap; }
+                                                if blk.kind == "h1" : Text { text: blk.text; font-size: 22px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
 
-                                            if blk.kind == "list" : HorizontalLayout {
-                                                padding-left: 12px;
-                                                spacing: 8px;
-                                                alignment: start;
-                                                Text { text: "•"; font-size: 14px; font-weight: 700; color: root.t.accent; }
-                                                Text { horizontal-stretch: 1; text: blk.text; font-size: 14px; color: root.t.text; wrap: word-wrap; }
-                                            }
+                                                if blk.kind == "h2" : VerticalLayout {
+                                                    padding-top: 8px;
+                                                    spacing: 6px;
+                                                    Text { text: blk.text; font-size: 18px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
+                                                    Rectangle { height: 1px; background: root.t.border; }
+                                                }
 
-                                            if blk.kind == "quote" : Rectangle {
-                                                border-radius: 10px;
-                                                background: root.t.bg;
-                                                border-width: 1px;
-                                                border-color: root.t.border;
-                                                HorizontalLayout {
-                                                    Rectangle { width: 3px; background: root.t.accent; }
-                                                    VerticalLayout {
-                                                        horizontal-stretch: 1;
-                                                        padding: 12px;
-                                                        Text { text: blk.text; font-size: 13.5px; color: root.t.text_secondary; wrap: word-wrap; }
+                                                if blk.kind == "h3" : Text { text: blk.text; font-size: 15px; font-weight: 600; color: root.t.text; wrap: word-wrap; }
+
+                                                if blk.kind == "paragraph" : Text { text: blk.text; font-size: root.editor_font_size * 1px; color: root.t.text; wrap: word-wrap; }
+
+                                                if blk.kind == "list" : HorizontalLayout {
+                                                    padding-left: 12px;
+                                                    spacing: 8px;
+                                                    alignment: start;
+                                                    Text { text: "•"; font-size: 14px; font-weight: 700; color: root.t.accent; }
+                                                    Text { horizontal-stretch: 1; text: blk.text; font-size: root.editor_font_size * 1px; color: root.t.text; wrap: word-wrap; }
+                                                }
+
+                                                if blk.kind == "checkbox" : Rectangle {
+                                                    border-radius: 8px;
+                                                    background: chk-ta.has-hover ? root.t.hover : transparent;
+                                                    chk-ta := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.toggle_checkbox_requested(blk.source_line); }
+                                                    }
+                                                    HorizontalLayout {
+                                                        padding: 4px;
+                                                        spacing: 8px;
+                                                        alignment: start;
+                                                        Rectangle {
+                                                            width: 18px;
+                                                            height: 18px;
+                                                            border-radius: 5px;
+                                                            background: blk.checked ? root.t.accent : root.t.bg;
+                                                            border-width: 1px;
+                                                            border-color: blk.checked ? root.t.accent : root.t.border;
+                                                            Text {
+                                                                text: blk.checked ? "✓" : "";
+                                                                font-size: 12px;
+                                                                font-weight: 700;
+                                                                color: root.t.primary_text;
+                                                                horizontal-alignment: center;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+                                                        Text {
+                                                            horizontal-stretch: 1;
+                                                            text: blk.text;
+                                                            font-size: root.editor_font_size * 1px;
+                                                            color: blk.checked ? root.t.text_muted : root.t.text;
+                                                            wrap: word-wrap;
+                                                        }
                                                     }
                                                 }
-                                            }
 
-                                            if blk.kind == "code" : Rectangle {
-                                                border-radius: 10px;
-                                                background: root.t.bg;
-                                                border-width: 1px;
-                                                border-color: root.t.border;
-                                                VerticalLayout {
-                                                    padding: 12px;
-                                                    spacing: 4px;
-                                                    if blk.lang != "" : Text { text: blk.lang; font-size: 11px; font-weight: 600; color: root.t.accent; }
-                                                    Text { text: blk.text; font-size: 12.5px; color: root.t.text; wrap: word-wrap; }
-                                                }
-                                            }
-
-                                            if blk.kind == "math" : Rectangle {
-                                                border-radius: 10px;
-                                                background: root.t.bg;
-                                                border-width: 1px;
-                                                border-color: root.t.border;
-                                                VerticalLayout {
-                                                    padding: 12px;
-                                                    Text { text: blk.text; font-size: 14px; font-weight: 600; color: root.t.text; horizontal-alignment: center; wrap: word-wrap; }
-                                                }
-                                            }
-
-                                            if blk.kind == "image" : Rectangle {
-                                                border-radius: 14px;
-                                                background: #ffffff;
-                                                border-width: 1px;
-                                                border-color: root.t.border;
-                                                clip: true;
-
-                                                VerticalLayout {
-                                                    padding: 12px;
-                                                    spacing: 8px;
-
+                                                if blk.kind == "quote" : Rectangle {
+                                                    border-radius: 10px;
+                                                    background: root.t.bg;
+                                                    border-width: 1px;
+                                                    border-color: root.t.border;
                                                     HorizontalLayout {
-                                                        alignment: space-between;
-                                                        Text { text: blk.image_alt; font-size: 12.5px; font-weight: 600; color: #1d1d1f; vertical-alignment: center; }
-                                                        HorizontalLayout {
-                                                            spacing: 8px;
-                                                            AppleBtn {
-                                                                label: "Modifier";
-                                                                compact: true;
-                                                                variant: "secondary";
-                                                                theme: root.t;
-                                                                clicked => { root.edit_schema_requested(blk.image_filename, blk.image_alt); }
+                                                        Rectangle { width: 3px; background: root.t.accent; }
+                                                        VerticalLayout {
+                                                            horizontal-stretch: 1;
+                                                            padding: 12px;
+                                                            Text { text: blk.text; font-size: 13.5px; color: root.t.text_secondary; wrap: word-wrap; }
+                                                        }
+                                                    }
+                                                }
+
+                                                if blk.kind == "callout" : Rectangle {
+                                                    border-radius: 10px;
+                                                    background: blk.callout_type == "ATTENTION" ? root.t.danger_soft : root.t.accent_soft;
+                                                    border-width: 1px;
+                                                    border-color: blk.callout_type == "ATTENTION" ? root.t.danger : root.t.accent;
+                                                    HorizontalLayout {
+                                                        Rectangle {
+                                                            width: 4px;
+                                                            background: blk.callout_type == "ATTENTION" ? root.t.danger : root.t.accent;
+                                                        }
+                                                        VerticalLayout {
+                                                            horizontal-stretch: 1;
+                                                            padding: 12px;
+                                                            spacing: 4px;
+                                                            Text {
+                                                                text: blk.callout_title;
+                                                                font-size: 13px;
+                                                                font-weight: 700;
+                                                                color: blk.callout_type == "ATTENTION" ? root.t.danger : root.t.accent;
+                                                                wrap: word-wrap;
                                                             }
-                                                            AppleBtn {
-                                                                label: "Supprimer";
-                                                                compact: true;
-                                                                variant: "danger";
-                                                                theme: root.t;
-                                                                clicked => { root.delete_schema_requested(blk.image_filename); }
+                                                            if blk.text != "" : Text {
+                                                                text: blk.text;
+                                                                font-size: root.editor_font_size * 1px;
+                                                                color: root.t.text;
+                                                                wrap: word-wrap;
                                                             }
                                                         }
                                                     }
+                                                }
 
-                                                    Image {
-                                                        height: 240px;
-                                                        source: blk.image;
-                                                        image-fit: contain;
+                                                if blk.kind == "code" : Rectangle {
+                                                    border-radius: 10px;
+                                                    background: root.t.bg;
+                                                    border-width: 1px;
+                                                    border-color: root.t.border;
+                                                    VerticalLayout {
+                                                        padding: 12px;
+                                                        spacing: 3px;
+                                                        if blk.lang != "" : Text { text: blk.lang; font-size: 11px; font-weight: 600; color: root.t.accent; }
+                                                        for cline in blk.code_lines : HorizontalLayout {
+                                                            alignment: start;
+                                                            for tok in cline.tokens : Text {
+                                                                text: tok.text;
+                                                                font-size: 12.5px;
+                                                                color: tok.color;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                if blk.kind == "table" : Rectangle {
+                                                    border-radius: 10px;
+                                                    background: root.t.bg;
+                                                    border-width: 1px;
+                                                    border-color: root.t.border;
+                                                    clip: true;
+                                                    VerticalLayout {
+                                                        Rectangle {
+                                                            background: root.t.hover;
+                                                            HorizontalLayout {
+                                                                for cell in blk.table_header : Rectangle {
+                                                                    horizontal-stretch: 1;
+                                                                    border-width: 1px;
+                                                                    border-color: root.t.border;
+                                                                    HorizontalLayout {
+                                                                        padding: 8px;
+                                                                        Text { text: cell; font-size: 12.5px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        for trow in blk.table_rows : HorizontalLayout {
+                                                            for cell in trow.cells : Rectangle {
+                                                                horizontal-stretch: 1;
+                                                                border-width: 1px;
+                                                                border-color: root.t.border;
+                                                                HorizontalLayout {
+                                                                    padding: 8px;
+                                                                    Text { text: cell; font-size: 12.5px; color: root.t.text; wrap: word-wrap; }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                if blk.kind == "math" : Rectangle {
+                                                    border-radius: 10px;
+                                                    background: root.t.bg;
+                                                    border-width: 1px;
+                                                    border-color: root.t.border;
+                                                    VerticalLayout {
+                                                        padding: 12px;
+                                                        Text { text: blk.text; font-size: 14px; font-weight: 600; color: root.t.text; horizontal-alignment: center; wrap: word-wrap; }
+                                                    }
+                                                }
+
+                                                if blk.kind == "audio" : Rectangle {
+                                                    border-radius: 10px;
+                                                    background: root.t.bg;
+                                                    border-width: 1px;
+                                                    border-color: root.t.border;
+                                                    HorizontalLayout {
+                                                        padding: 12px;
+                                                        alignment: space-between;
+                                                        Text { text: @tr("🎙 {}", blk.audio_label); font-size: 13px; font-weight: 600; color: root.t.text; vertical-alignment: center; }
+                                                        AppleBtn {
+                                                            label: "▶ Écouter";
+                                                            compact: true;
+                                                            variant: "secondary";
+                                                            theme: root.t;
+                                                            clicked => { root.play_audio_requested(blk.audio_filename); }
+                                                        }
+                                                    }
+                                                }
+
+                                                if blk.kind == "image" : Rectangle {
+                                                    border-radius: 14px;
+                                                    background: #ffffff;
+                                                    border-width: 1px;
+                                                    border-color: root.t.border;
+                                                    clip: true;
+
+                                                    VerticalLayout {
+                                                        padding: 12px;
+                                                        spacing: 8px;
+
+                                                        HorizontalLayout {
+                                                            alignment: space-between;
+                                                            Text { text: blk.image_alt; font-size: 12.5px; font-weight: 600; color: #1d1d1f; vertical-alignment: center; }
+                                                            HorizontalLayout {
+                                                                spacing: 8px;
+                                                                AppleBtn {
+                                                                    label: "Modifier";
+                                                                    compact: true;
+                                                                    variant: "secondary";
+                                                                    theme: root.t;
+                                                                    clicked => { root.edit_schema_requested(blk.image_filename, blk.image_alt); }
+                                                                }
+                                                                AppleBtn {
+                                                                    label: "Supprimer";
+                                                                    compact: true;
+                                                                    variant: "danger";
+                                                                    theme: root.t;
+                                                                    clicked => { root.delete_schema_requested(blk.image_filename); }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        Image {
+                                                            height: 240px;
+                                                            source: blk.image;
+                                                            image-fit: contain;
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Tags cliquables + Liens [[...]] & Rétroliens en pied de note
+                                            if root.current_note_tags_list.length > 0 : HorizontalLayout {
+                                                padding-top: 8px;
+                                                spacing: 6px;
+                                                alignment: start;
+                                                for tg in root.current_note_tags_list : AppleBtn {
+                                                    label: @tr("#{}", tg);
+                                                    compact: true;
+                                                    variant: "secondary";
+                                                    active: root.filter_tag == tg;
+                                                    theme: root.t;
+                                                    clicked => { root.set_filter_tag_requested(tg); }
+                                                }
+                                            }
+
+                                            if root.outgoing_links.length > 0 || root.backlinks.length > 0 : Rectangle {
+                                                border-radius: 10px;
+                                                background: root.t.bg;
+                                                border-width: 1px;
+                                                border-color: root.t.border;
+                                                VerticalLayout {
+                                                    padding: 12px;
+                                                    spacing: 8px;
+                                                    if root.outgoing_links.length > 0 : VerticalLayout {
+                                                        spacing: 4px;
+                                                        Text { text: "LIENS CITÉS [[...]]"; font-size: 10.5px; font-weight: 600; color: root.t.text_secondary; }
+                                                        HorizontalLayout {
+                                                            spacing: 6px;
+                                                            alignment: start;
+                                                            for lk in root.outgoing_links : AppleBtn {
+                                                                label: lk.exists ? lk.title : @tr("{} (à créer)", lk.title);
+                                                                compact: true;
+                                                                variant: "secondary";
+                                                                theme: root.t;
+                                                                clicked => { root.open_wikilink_requested(lk.id); }
+                                                            }
+                                                        }
+                                                    }
+                                                    if root.backlinks.length > 0 : VerticalLayout {
+                                                        spacing: 4px;
+                                                        Text { text: "RÉTROLIENS (PAGES QUI CITENT CE COURS)"; font-size: 10.5px; font-weight: 600; color: root.t.text_secondary; }
+                                                        HorizontalLayout {
+                                                            spacing: 6px;
+                                                            alignment: start;
+                                                            for bl in root.backlinks : AppleBtn {
+                                                                label: @tr("{} · {}", bl.subject, bl.title);
+                                                                compact: true;
+                                                                variant: "ghost";
+                                                                theme: root.t;
+                                                                clicked => { root.open_note_requested(bl.id); }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1941,6 +2417,10 @@ export component AppWindow inherits Window {
                             }
                             HorizontalLayout {
                                 spacing: 6px;
+                                AppleBtn { label: "-"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.draw_zoom_requested(-15); } }
+                                Text { text: @tr("{}%", root.draw_zoom_pct); font-size: 12px; font-weight: 600; color: root.t.text_secondary; vertical-alignment: center; }
+                                AppleBtn { label: "+"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.draw_zoom_requested(15); } }
+                                AppleBtn { label: "SVG"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.draw_export_svg_requested(); } }
                                 AppleBtn { label: "Annuler"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.draw_undo_requested(); } }
                                 AppleBtn { label: "Rétablir"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.draw_redo_requested(); } }
                                 AppleBtn { label: "Effacer"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.draw_clear_requested(); } }
@@ -2024,35 +2504,43 @@ export component AppWindow inherits Window {
                     background: root.t.surface;
                     border-width: 1px;
                     border-color: root.t.border;
+                    clip: true;
 
-                    Rectangle {
-                        width: 860px;
-                        height: 440px;
-                        background: #ffffff;
-                        border-width: 1px;
-                        border-color: root.t.border;
-                        border-radius: 8px;
-                        clip: true;
+                    ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: 860px * (root.draw_zoom_pct / 100.0);
+                        content-height: 440px * (root.draw_zoom_pct / 100.0);
 
-                        Image {
-                            width: 100%;
-                            height: 100%;
-                            source: root.drawing_image;
-                            image-fit: fill;
-                        }
+                        Rectangle {
+                            width: 860px * (root.draw_zoom_pct / 100.0);
+                            height: 440px * (root.draw_zoom_pct / 100.0);
+                            background: #ffffff;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            border-radius: 8px;
+                            clip: true;
 
-                        TouchArea {
-                            mouse-cursor: crosshair;
-                            pointer-event(event) => {
-                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                    root.draw_pointer_down(self.mouse-x / 1px, self.mouse-y / 1px);
-                                } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
-                                    root.draw_pointer_up(self.mouse-x / 1px, self.mouse-y / 1px);
-                                }
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: root.drawing_image;
+                                image-fit: fill;
                             }
-                            moved => {
-                                if (self.pressed) {
-                                    root.draw_pointer_move(self.mouse-x / 1px, self.mouse-y / 1px);
+
+                            TouchArea {
+                                mouse-cursor: crosshair;
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                        root.draw_pointer_down((self.mouse-x / 1px) / (root.draw_zoom_pct / 100.0), (self.mouse-y / 1px) / (root.draw_zoom_pct / 100.0));
+                                    } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                                        root.draw_pointer_up((self.mouse-x / 1px) / (root.draw_zoom_pct / 100.0), (self.mouse-y / 1px) / (root.draw_zoom_pct / 100.0));
+                                    }
+                                }
+                                moved => {
+                                    if (self.pressed) {
+                                        root.draw_pointer_move((self.mouse-x / 1px) / (root.draw_zoom_pct / 100.0), (self.mouse-y / 1px) / (root.draw_zoom_pct / 100.0));
+                                    }
                                 }
                             }
                         }
@@ -2114,16 +2602,34 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
-                        text: root.revision_mode == 0 ? "Révisions" : root.revision_deck_title;
+                        text: root.revision_mode == 0
+                            ? (root.revision_tab == 1 ? "Statistiques par matière" : "Révisions (SM-2)")
+                            : root.revision_deck_title;
                         font-size: 18px;
                         font-weight: 700;
                         color: root.t.text;
                         vertical-alignment: center;
                     }
-                    AppleIconBtn { icon: "✕"; theme: root.t; clicked => { root.show_revisions_modal = false; } }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.revision_mode == 0 : Rectangle {
+                            height: 32px;
+                            border-radius: 10px;
+                            background: root.t.surface;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            HorizontalLayout {
+                                padding: 3px;
+                                spacing: 2px;
+                                AppleSegment { label: "Decks"; active: root.revision_tab == 0; theme: root.t; clicked => { root.revision_tab = 0; } }
+                                AppleSegment { label: "Statistiques"; active: root.revision_tab == 1; theme: root.t; clicked => { root.revision_tab = 1; } }
+                            }
+                        }
+                        AppleIconBtn { icon: "✕"; theme: root.t; clicked => { root.show_revisions_modal = false; } }
+                    }
                 }
 
-                if root.revision_mode == 0 : sv-dk := ScrollView {
+                if root.revision_mode == 0 && root.revision_tab == 0 : sv-dk := ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
                         width: sv-dk.visible-width;
@@ -2147,13 +2653,74 @@ export component AppWindow inherits Window {
                                 alignment: space-between;
                                 VerticalLayout {
                                     spacing: 2px;
-                                    Text { text: deck.title; font-size: 14px; font-weight: 600; color: root.t.text; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        Text { text: deck.title; font-size: 14px; font-weight: 600; color: root.t.text; vertical-alignment: center; }
+                                        if deck.due_count > 0 : Rectangle {
+                                            height: 20px;
+                                            border-radius: 6px;
+                                            background: root.t.accent_soft;
+                                            HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 6px;
+                                                Text { text: @tr("{} dues", deck.due_count); font-size: 11px; font-weight: 600; color: root.t.accent; vertical-alignment: center; }
+                                            }
+                                        }
+                                    }
                                     Text { text: @tr("{} · {} · {} élément(s)", deck.subject, deck.deck_type, deck.count); font-size: 12px; color: root.t.text_secondary; }
                                 }
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: 6px;
+                                    AppleBtn { label: ".apkg"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.export_deck_anki_requested(deck.id, "apkg"); } }
+                                    AppleBtn { label: ".csv"; compact: true; variant: "ghost"; theme: root.t; clicked => { root.export_deck_anki_requested(deck.id, "csv"); } }
                                     AppleBtn { label: "Réviser"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.start_deck_requested(deck.id); } }
                                     AppleIconBtn { icon: "✕"; danger: true; theme: root.t; clicked => { root.delete_deck_requested(deck.id); } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.revision_mode == 0 && root.revision_tab == 1 : sv-st := ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        width: sv-st.visible-width;
+                        spacing: 12px;
+                        alignment: start;
+
+                        for st_item in root.subject_stats : Rectangle {
+                            border-radius: 14px;
+                            background: root.t.surface;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: st_item.subject; font-size: 14.5px; font-weight: 700; color: root.t.text; }
+                                    Text { text: @tr("Préparation partiel : {}%", st_item.readiness_pct); font-size: 12.5px; font-weight: 600; color: root.t.accent; }
+                                }
+                                Rectangle {
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: root.t.bg;
+                                    border-width: 1px;
+                                    border-color: root.t.border;
+                                    Rectangle {
+                                        x: 0px;
+                                        y: 0px;
+                                        height: 100%;
+                                        width: parent.width * (st_item.readiness_pct / 100.0);
+                                        border-radius: 3px;
+                                        background: root.t.accent;
+                                    }
+                                }
+                                Text {
+                                    text: @tr("{} cours · {} min Focus · {}% maîtrise · {} cartes dues", st_item.note_count, st_item.focus_minutes, st_item.mastery_pct, st_item.due_cards);
+                                    font-size: 12px;
+                                    color: root.t.text_secondary;
                                 }
                             }
                         }
@@ -2217,9 +2784,11 @@ export component AppWindow inherits Window {
                             alignment: space-between;
                             AppleBtn { label: "← Retour"; variant: "ghost"; theme: root.t; clicked => { root.revision_back_to_list(); } }
                             HorizontalLayout {
-                                spacing: 12px;
-                                AppleBtn { label: "À revoir"; variant: "secondary"; theme: root.t; clicked => { root.flashcard_answer_requested(false); } }
-                                AppleBtn { label: "Je sais"; variant: "primary"; theme: root.t; clicked => { root.flashcard_answer_requested(true); } }
+                                spacing: 8px;
+                                AppleBtn { label: @tr("À revoir ({})", root.srs_label_again); compact: true; variant: "danger"; theme: root.t; clicked => { root.flashcard_rate_requested(0); } }
+                                AppleBtn { label: @tr("Difficile ({})", root.srs_label_hard); compact: true; variant: "secondary"; theme: root.t; clicked => { root.flashcard_rate_requested(3); } }
+                                AppleBtn { label: @tr("Bien ({})", root.srs_label_good); compact: true; variant: "secondary"; theme: root.t; clicked => { root.flashcard_rate_requested(4); } }
+                                AppleBtn { label: @tr("Facile ({})", root.srs_label_easy); compact: true; variant: "primary"; theme: root.t; clicked => { root.flashcard_rate_requested(5); } }
                             }
                         }
                     }
@@ -2380,6 +2949,21 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                if root.create_dialog_mode == 0 : VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Modèle de page";
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: root.t.text_secondary;
+                    }
+                    ComboBox {
+                        height: 36px;
+                        model: root.template_options;
+                        current-index <=> root.create_dialog_template_index;
+                    }
+                }
+
                 HorizontalLayout {
                     padding-top: 4px;
                     alignment: end;
@@ -2499,6 +3083,230 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // === MODALE CORBEILLE LOCALE (Rétention 30 jours) ===
+    if root.show_trash_modal : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000048;
+        TouchArea { clicked => { root.show_trash_modal = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Math.min(600px, parent.width - 48px);
+            height: Math.min(480px, parent.height - 64px);
+            border-radius: 14px;
+            background: root.t.bg;
+            border-width: 1px;
+            border-color: root.t.border;
+            TouchArea {}
+            VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                HorizontalLayout {
+                    alignment: space-between;
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: "Corbeille locale"; font-size: 18px; font-weight: 700; color: root.t.text; }
+                        Text { text: "Restauration possible pendant 30 jours."; font-size: 12px; color: root.t.text_secondary; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.trash_items.length > 0 : AppleBtn { label: "Vider"; compact: true; variant: "danger"; theme: root.t; clicked => { root.empty_trash_requested(); } }
+                        AppleIconBtn { icon: "✕"; theme: root.t; clicked => { root.show_trash_modal = false; } }
+                    }
+                }
+                sv-tr := ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        width: sv-tr.visible-width;
+                        spacing: 8px;
+                        alignment: start;
+                        if root.trash_items.length == 0 : Text { text: "La corbeille est vide."; font-size: 13.5px; color: root.t.text_secondary; }
+                        for tr in root.trash_items : Rectangle {
+                            border-radius: 12px;
+                            background: root.t.surface;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            HorizontalLayout {
+                                padding: 12px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    Text { text: tr.title; font-size: 13.5px; font-weight: 600; color: root.t.text; }
+                                    Text { text: @tr("{} · {} · {}", tr.item_type == "subject" ? "Matière" : "Cours", tr.subject, tr.deleted_at); font-size: 11.5px; color: root.t.text_secondary; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    AppleBtn { label: "Restaurer"; compact: true; variant: "primary"; theme: root.t; clicked => { root.restore_trash_requested(tr.id); } }
+                                    AppleIconBtn { icon: "✕"; danger: true; theme: root.t; clicked => { root.purge_trash_requested(tr.id); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // === MODALE GESTION MATIÈRE (Renommer, Polycopié PDF/DOCX, Corbeille) ===
+    if root.show_subject_modal : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000048;
+        TouchArea { clicked => { root.show_subject_modal = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 460px;
+            height: sub-mgr-layout.preferred-height;
+            border-radius: 14px;
+            background: root.t.bg;
+            border-width: 1px;
+            border-color: root.t.border;
+            TouchArea {}
+            sub-mgr-layout := VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                alignment: start;
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: @tr("Matière : {}", root.manage_subject_name); font-size: 18px; font-weight: 700; color: root.t.text; vertical-alignment: center; }
+                    AppleIconBtn { icon: "✕"; theme: root.t; clicked => { root.show_subject_modal = false; } }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Renommer la matière"; font-size: 12px; font-weight: 600; color: root.t.text_secondary; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit { horizontal-stretch: 1; height: 36px; text <=> root.manage_subject_rename_input; font-size: 13.5px; }
+                        AppleBtn { label: "Renommer"; variant: "primary"; theme: root.t; clicked => { root.rename_subject_requested(root.manage_subject_name, root.manage_subject_rename_input); } }
+                    }
+                }
+                Rectangle { height: 1px; background: root.t.border; }
+                VerticalLayout {
+                    spacing: 8px;
+                    Text { text: "Exporter tout le polycopié (sommaire + chapitres)"; font-size: 12px; font-weight: 600; color: root.t.text_secondary; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        AppleBtn { horizontal-stretch: 1; label: "Polycopié PDF"; variant: "secondary"; theme: root.t; clicked => { root.export_subject_polycopie_requested(root.manage_subject_name, "pdf"); } }
+                        AppleBtn { horizontal-stretch: 1; label: "Polycopié DOCX"; variant: "secondary"; theme: root.t; clicked => { root.export_subject_polycopie_requested(root.manage_subject_name, "docx"); } }
+                    }
+                }
+                Rectangle { height: 1px; background: root.t.border; }
+                AppleBtn { label: "Déplacer cette matière vers la corbeille"; variant: "danger"; theme: root.t; clicked => { root.trash_subject_requested(root.manage_subject_name); } }
+            }
+        }
+    }
+
+    // === MODALE SAUVEGARDE & SYNCHRONISATION (.ZIP / Cloud / Git) ===
+    if root.show_backup_modal : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000048;
+        TouchArea { clicked => { root.show_backup_modal = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 480px;
+            height: bkp-layout.preferred-height;
+            border-radius: 14px;
+            background: root.t.bg;
+            border-width: 1px;
+            border-color: root.t.border;
+            TouchArea {}
+            bkp-layout := VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                alignment: start;
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "Sauvegarde & Synchronisation"; font-size: 18px; font-weight: 700; color: root.t.text; vertical-alignment: center; }
+                    AppleIconBtn { icon: "✕"; theme: root.t; clicked => { root.show_backup_modal = false; } }
+                }
+                AppleBtn { label: "Sauvegarder tout mon cahier (.zip)"; variant: "primary"; theme: root.t; clicked => { root.export_backup_zip_requested(); } }
+                Rectangle { height: 1px; background: root.t.border; }
+                VerticalLayout {
+                    spacing: 8px;
+                    Text { text: @tr("Dossier Nextcloud / Syncthing : {}", root.sync_dir_display); font-size: 12px; color: root.t.text_secondary; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        AppleBtn { horizontal-stretch: 1; label: "Choisir dossier…"; variant: "secondary"; theme: root.t; clicked => { root.choose_sync_dir_requested(); } }
+                        AppleBtn { horizontal-stretch: 1; label: "Synchroniser"; variant: "secondary"; theme: root.t; clicked => { root.sync_folder_now_requested(); } }
+                    }
+                }
+                AppleBtn { label: "Créer un snapshot Git local (data/)"; variant: "secondary"; theme: root.t; clicked => { root.git_snapshot_requested(); } }
+                if root.backup_status != "" : Text { text: root.backup_status; font-size: 12px; color: root.t.accent; wrap: word-wrap; }
+            }
+        }
+    }
+
+    // === MODALE PRÉFÉRENCES TYPOGRAPHIE & ACCESSIBILITÉ ===
+    if root.show_prefs_modal : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000048;
+        TouchArea { clicked => { root.show_prefs_modal = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 460px;
+            height: prefs-layout.preferred-height;
+            border-radius: 14px;
+            background: root.t.bg;
+            border-width: 1px;
+            border-color: root.t.border;
+            TouchArea {}
+            prefs-layout := VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                alignment: start;
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "Typographie & Accessibilité"; font-size: 18px; font-weight: 700; color: root.t.text; vertical-alignment: center; }
+                    AppleIconBtn { icon: "✕"; theme: root.t; clicked => { root.show_prefs_modal = false; } }
+                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: @tr("Taille du texte : {} px", root.editor_font_size); font-size: 13px; color: root.t.text; vertical-alignment: center; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        AppleBtn { label: "A-"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.editor_font_size = Math.max(12, root.editor_font_size - 1); root.prefs_changed(); } }
+                        AppleBtn { label: "A+"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.editor_font_size = Math.min(22, root.editor_font_size + 1); root.prefs_changed(); } }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: @tr("Largeur de lecture : {} px", root.reading_width); font-size: 13px; color: root.t.text; vertical-alignment: center; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        AppleBtn { label: "Étroit"; compact: true; variant: "secondary"; active: root.reading_width <= 680; theme: root.t; clicked => { root.reading_width = 660; root.prefs_changed(); } }
+                        AppleBtn { label: "Confort"; compact: true; variant: "secondary"; active: root.reading_width > 680 && root.reading_width <= 860; theme: root.t; clicked => { root.reading_width = 820; root.prefs_changed(); } }
+                        AppleBtn { label: "Large"; compact: true; variant: "secondary"; active: root.reading_width > 860; theme: root.t; clicked => { root.reading_width = 1040; root.prefs_changed(); } }
+                    }
+                }
+                CheckBox {
+                    text: "Contraste élevé (AAA)";
+                    checked <=> root.high_contrast;
+                    toggled => { root.prefs_changed(); }
+                }
+                CheckBox {
+                    text: "Confort lecture / Dyslexie (fond crème doux)";
+                    checked <=> root.dyslexia_mode;
+                    toggled => { root.prefs_changed(); }
+                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: @tr("Exports : {}", root.export_dir_display); font-size: 12px; color: root.t.text_secondary; vertical-alignment: center; overflow: elide; }
+                    AppleBtn { label: "Modifier…"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.show_prefs_modal = false; root.choose_export_dir_requested(); } }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    AppleBtn { label: "Fermer"; variant: "primary"; theme: root.t; clicked => { root.show_prefs_modal = false; } }
                 }
             }
         }

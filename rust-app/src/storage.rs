@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, SecondsFormat, Utc};
 use regex::Regex;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::models::{
     AppSettings, DeckType, NoteCreate, NoteDetail, NoteKind, NoteMeta, NoteUpdate, RevisionDeck,
-    SearchResult, SubjectSummary,
+    SearchResult, SrsCardState, SubjectProgress, SubjectSummary, TrashItem,
 };
 
 fn sanitize_invalid_re() -> &'static Regex {
@@ -47,8 +47,28 @@ fn word_re() -> &'static Regex {
 fn asset_filename_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp|svg)$").expect("valid asset regex")
+        Regex::new(r"^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp|svg|wav|ogg|mp3|m4a)$")
+            .expect("valid asset regex")
     })
+}
+
+fn wikilink_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[\[([^\[\]]+?)\]\]").expect("valid wikilink regex"))
+}
+
+/// Extrait la liste dédupliquée des liens internes `[[Nom du cours]]` présents dans un texte Markdown.
+pub fn extract_wikilinks(content: &str) -> Vec<String> {
+    let mut links = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for cap in wikilink_re().captures_iter(content) {
+        let raw = cap.get(1).map_or("", |m| m.as_str()).trim();
+        let target = raw.split('|').next().unwrap_or("").trim();
+        if !target.is_empty() && seen.insert(target.to_lowercase()) {
+            links.push(target.to_string());
+        }
+    }
+    links
 }
 
 /// Retourne l'horodatage UTC courant au format ISO-8601 sans microsecondes (`+00:00`).
@@ -411,6 +431,33 @@ impl Storage {
                 source_note_ids TEXT NOT NULL,
                 items_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS trash_items (
+                id TEXT PRIMARY KEY,
+                item_type TEXT NOT NULL,
+                original_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                trash_path TEXT NOT NULL,
+                deleted_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS srs_cards (
+                deck_id TEXT NOT NULL,
+                card_index INTEGER NOT NULL,
+                repetitions INTEGER NOT NULL,
+                interval_days INTEGER NOT NULL,
+                ease_factor REAL NOT NULL,
+                due_date TEXT NOT NULL,
+                last_reviewed TEXT NOT NULL,
+                total_reviews INTEGER NOT NULL,
+                total_correct INTEGER NOT NULL,
+                PRIMARY KEY (deck_id, card_index)
+            );
+            CREATE TABLE IF NOT EXISTS study_sessions (
+                id TEXT PRIMARY KEY,
+                subject TEXT NOT NULL,
+                duration_secs INTEGER NOT NULL,
+                completed_at TEXT NOT NULL
             );
             ",
         )
@@ -999,13 +1046,542 @@ impl Storage {
 
     /// Sauvegarde un nouveau schéma PNG dans `assets/` et retourne le nom de fichier généré.
     pub fn save_drawing_png(&self, png_bytes: &[u8]) -> Result<String, String> {
+        self.save_image_bytes(png_bytes, "png", "schema")
+    }
+
+    /// Sauvegarde une image ou média dans `assets/` avec préfixe et extension sûre.
+    pub fn save_image_bytes(&self, bytes: &[u8], ext: &str, prefix: &str) -> Result<String, String> {
         let ts = Utc::now().format("%Y%m%d-%H%M%S");
         let hex = Uuid::new_v4().simple().to_string();
-        let filename = format!("schema-{ts}-{}.png", &hex[..6]);
+        let safe_ext = match ext.trim().trim_start_matches('.').to_lowercase().as_str() {
+            "jpg" | "jpeg" => "jpg",
+            "webp" => "webp",
+            "svg" => "svg",
+            "wav" => "wav",
+            "ogg" => "ogg",
+            "mp3" => "mp3",
+            "m4a" => "m4a",
+            _ => "png",
+        };
+        let filename = format!("{prefix}-{ts}-{}.{safe_ext}", &hex[..6]);
         let target = self.assets_dir.join(&filename);
-        fs::write(&target, png_bytes)
-            .map_err(|e| format!("Impossible de sauvegarder l'image {:?} : {e}", target))?;
+        fs::write(&target, bytes)
+            .map_err(|e| format!("Impossible de sauvegarder l'asset {:?} : {e}", target))?;
         Ok(filename)
+    }
+
+    /// Sauvegarde un schéma SVG dans `assets/` et retourne le nom de fichier généré.
+    pub fn save_drawing_svg(&self, svg: &str) -> Result<String, String> {
+        self.save_image_bytes(svg.as_bytes(), "svg", "schema")
+    }
+
+    // --- Liens internes [[...]] & Rétroliens ---
+
+    /// Trouve les notes qui citent `note` via `[[Titre]]` ou `[[Matière/slug]]`.
+    pub fn find_backlinks(&self, note: &NoteDetail) -> Vec<NoteMeta> {
+        let all = self.list_notes(None).unwrap_or_default();
+        let target_title = note.title.trim().to_lowercase();
+        let target_id = note.id.trim().to_lowercase();
+        let target_slug = note
+            .id
+            .split('/')
+            .nth(1)
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+
+        let mut refs = Vec::new();
+        for meta in all {
+            if meta.id == note.id {
+                continue;
+            }
+            if let Ok(Some(other)) = self.get_note(&meta.id) {
+                let links = extract_wikilinks(&other.content);
+                if links.iter().any(|l| {
+                    let low = l.to_lowercase();
+                    low == target_title || low == target_id || (!target_slug.is_empty() && low == target_slug)
+                }) {
+                    refs.push(meta);
+                }
+            }
+        }
+        refs
+    }
+
+    /// Résout un lien interne `[[...]]` vers son `NoteMeta` s'il existe.
+    pub fn resolve_wikilink(&self, target: &str) -> Option<NoteMeta> {
+        let key = target.trim().to_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        let all = self.list_notes(None).unwrap_or_default();
+        all.into_iter().find(|n| {
+            let slug = n.id.split('/').nth(1).unwrap_or("").to_lowercase();
+            n.id.to_lowercase() == key || n.title.trim().to_lowercase() == key || slug == key
+        })
+    }
+
+    // --- Gestion des Matières (Renommage) ---
+
+    /// Renomme une matière, met à jour le frontmatter de ses notes et réindexe FTS5.
+    /// Retourne la liste `(ancien_id, nouvel_id)`.
+    pub fn rename_subject(&self, old_name: &str, new_name: &str) -> Result<Vec<(String, String)>, String> {
+        let safe_old = sanitize_segment(old_name, "");
+        let safe_new = sanitize_segment(new_name, "");
+        if safe_old.is_empty() || safe_new.is_empty() || safe_old == safe_new {
+            return Ok(Vec::new());
+        }
+        let old_dir = self.notes_dir.join(&safe_old);
+        if !old_dir.is_dir() {
+            return Err("Matière introuvable.".to_string());
+        }
+        let new_dir = self.notes_dir.join(&safe_new);
+        if new_dir.exists() {
+            return Err(format!("La matière « {safe_new} » existe déjà."));
+        }
+
+        fs::rename(&old_dir, &new_dir)
+            .map_err(|e| format!("Impossible de renommer le dossier matière : {e}"))?;
+
+        let mut moved = Vec::new();
+        if let Ok(entries) = fs::read_dir(&new_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("md") {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                        let old_id = format!("{safe_old}/{stem}");
+                        let new_id = format!("{safe_new}/{stem}");
+                        if let Ok(detail) = self.read_note_from_path(&p) {
+                            let serialized = dump_markdown_file(
+                                &detail.title,
+                                &safe_new,
+                                &detail.tags,
+                                detail.kind,
+                                &detail.created_at,
+                                &now_iso(),
+                                &detail.content,
+                            )?;
+                            let _ = fs::write(&p, serialized);
+                        }
+                        moved.push((old_id, new_id));
+                    }
+                }
+            }
+        }
+        self.reindex_all()?;
+        Ok(moved)
+    }
+
+    // --- Corbeille locale (data/trash/, rétention 30 jours) ---
+
+    fn trash_dir(&self) -> PathBuf {
+        self.data_dir.join("trash")
+    }
+
+    /// Déplace une note dans `data/trash/` au lieu de la supprimer définitivement.
+    pub fn move_note_to_trash(&self, note_id: &str) -> Result<Option<TrashItem>, String> {
+        let path = self.note_path_from_id(note_id)?;
+        if !path.exists() {
+            return Ok(None);
+        }
+        let detail = self.read_note_from_path(&path)?;
+        let trash_root = self.trash_dir();
+        fs::create_dir_all(&trash_root).map_err(|e| e.to_string())?;
+
+        let id = Uuid::new_v4().simple().to_string()[..12].to_string();
+        let slug = path.file_stem().and_then(|s| s.to_str()).unwrap_or("note");
+        let trash_rel = format!("{id}_{slug}.md");
+        let dest = trash_root.join(&trash_rel);
+        fs::rename(&path, &dest)
+            .or_else(|_| fs::copy(&path, &dest).and_then(|_| fs::remove_file(&path)))
+            .map_err(|e| format!("Déplacement corbeille impossible : {e}"))?;
+        self.remove_from_index(note_id)?;
+
+        let deleted_at = now_iso();
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT INTO trash_items (id, item_type, original_id, title, subject, trash_path, deleted_at)
+             VALUES (?1, 'note', ?2, ?3, ?4, ?5, ?6)",
+            params![id, note_id, detail.title, detail.subject, trash_rel, deleted_at],
+        )
+        .map_err(|e| format!("Erreur insertion corbeille : {e}"))?;
+
+        Ok(Some(TrashItem {
+            id,
+            item_type: "note".to_string(),
+            original_id: note_id.to_string(),
+            title: detail.title,
+            subject: detail.subject,
+            trash_path: trash_rel,
+            deleted_at,
+        }))
+    }
+
+    /// Déplace tout un dossier de matière vers `data/trash/`.
+    pub fn move_subject_to_trash(&self, subject: &str) -> Result<Option<TrashItem>, String> {
+        let safe_sub = sanitize_segment(subject, "");
+        if safe_sub.is_empty() {
+            return Ok(None);
+        }
+        let sub_dir = self.notes_dir.join(&safe_sub);
+        if !sub_dir.is_dir() {
+            return Ok(None);
+        }
+        let trash_root = self.trash_dir();
+        fs::create_dir_all(&trash_root).map_err(|e| e.to_string())?;
+
+        let id = Uuid::new_v4().simple().to_string()[..12].to_string();
+        let trash_rel = format!("{id}_{safe_sub}");
+        let dest = trash_root.join(&trash_rel);
+        fs::rename(&sub_dir, &dest)
+            .map_err(|e| format!("Déplacement matière en corbeille impossible : {e}"))?;
+        self.reindex_all()?;
+
+        let deleted_at = now_iso();
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT INTO trash_items (id, item_type, original_id, title, subject, trash_path, deleted_at)
+             VALUES (?1, 'subject', ?2, ?3, ?4, ?5, ?6)",
+            params![id, safe_sub, safe_sub, safe_sub, trash_rel, deleted_at],
+        )
+        .map_err(|e| format!("Erreur insertion corbeille : {e}"))?;
+
+        Ok(Some(TrashItem {
+            id,
+            item_type: "subject".to_string(),
+            original_id: safe_sub.clone(),
+            title: safe_sub.clone(),
+            subject: safe_sub,
+            trash_path: trash_rel,
+            deleted_at,
+        }))
+    }
+
+    /// Liste tous les éléments actuellement dans la corbeille locale.
+    pub fn list_trash(&self) -> Result<Vec<TrashItem>, String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, item_type, original_id, title, subject, trash_path, deleted_at
+                 FROM trash_items ORDER BY deleted_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(TrashItem {
+                    id: row.get(0)?,
+                    item_type: row.get(1)?,
+                    original_id: row.get(2)?,
+                    title: row.get(3)?,
+                    subject: row.get(4)?,
+                    trash_path: row.get(5)?,
+                    deleted_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    /// Restaure une note ou matière depuis la corbeille vers `data/notes/`.
+    pub fn restore_trash_item(&self, trash_id: &str) -> Result<Option<String>, String> {
+        let conn = self.connect()?;
+        let item_opt: Option<TrashItem> = conn
+            .query_row(
+                "SELECT id, item_type, original_id, title, subject, trash_path, deleted_at
+                 FROM trash_items WHERE id = ?1",
+                params![trash_id],
+                |row| {
+                    Ok(TrashItem {
+                        id: row.get(0)?,
+                        item_type: row.get(1)?,
+                        original_id: row.get(2)?,
+                        title: row.get(3)?,
+                        subject: row.get(4)?,
+                        trash_path: row.get(5)?,
+                        deleted_at: row.get(6)?,
+                    })
+                },
+            )
+            .ok();
+
+        let Some(item) = item_opt else {
+            return Ok(None);
+        };
+        let src = self.trash_dir().join(&item.trash_path);
+        if !src.exists() {
+            conn.execute("DELETE FROM trash_items WHERE id = ?1", params![trash_id])
+                .map_err(|e| e.to_string())?;
+            return Ok(None);
+        }
+
+        let restored_id = if item.item_type == "subject" {
+            let safe_sub = sanitize_segment(&item.subject, "Restaure");
+            let mut target_sub = safe_sub.clone();
+            let mut c = 2usize;
+            while self.notes_dir.join(&target_sub).exists() {
+                target_sub = format!("{safe_sub}-{c}");
+                c += 1;
+            }
+            fs::rename(&src, self.notes_dir.join(&target_sub))
+                .map_err(|e| format!("Restauration matière impossible : {e}"))?;
+            self.reindex_all()?;
+            target_sub
+        } else {
+            let safe_sub = sanitize_segment(&item.subject, "Général");
+            let sub_dir = self.notes_dir.join(&safe_sub);
+            fs::create_dir_all(&sub_dir).map_err(|e| e.to_string())?;
+            let orig_slug = item
+                .original_id
+                .split('/')
+                .nth(1)
+                .map(|s| sanitize_segment(s, "note"))
+                .unwrap_or_else(|| slugify_filename(&item.title));
+            let mut slug = orig_slug.clone();
+            let mut c = 2usize;
+            while sub_dir.join(format!("{slug}.md")).exists() {
+                slug = format!("{orig_slug}-{c}");
+                c += 1;
+            }
+            let dest = sub_dir.join(format!("{slug}.md"));
+            fs::rename(&src, &dest)
+                .or_else(|_| fs::copy(&src, &dest).and_then(|_| fs::remove_file(&src)))
+                .map_err(|e| format!("Restauration note impossible : {e}"))?;
+            let note = self.read_note_from_path(&dest)?;
+            self.index_note(&note)?;
+            note.id
+        };
+
+        conn.execute("DELETE FROM trash_items WHERE id = ?1", params![trash_id])
+            .map_err(|e| e.to_string())?;
+        Ok(Some(restored_id))
+    }
+
+    /// Supprime définitivement un élément de la corbeille.
+    pub fn purge_trash_item(&self, trash_id: &str) -> Result<bool, String> {
+        let conn = self.connect()?;
+        let trash_path: Option<String> = conn
+            .query_row(
+                "SELECT trash_path FROM trash_items WHERE id = ?1",
+                params![trash_id],
+                |row| row.get(0),
+            )
+            .ok();
+        let Some(rel) = trash_path else {
+            return Ok(false);
+        };
+        let p = self.trash_dir().join(rel);
+        if p.is_dir() {
+            let _ = fs::remove_dir_all(&p);
+        } else if p.is_file() {
+            let _ = fs::remove_file(&p);
+        }
+        conn.execute("DELETE FROM trash_items WHERE id = ?1", params![trash_id])
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// Vide entièrement la corbeille locale.
+    pub fn empty_trash(&self) -> Result<usize, String> {
+        let items = self.list_trash()?;
+        let mut count = 0usize;
+        for item in items {
+            if self.purge_trash_item(&item.id)? {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    /// Purge automatiquement les éléments mis à la corbeille il y a plus de `max_days` jours.
+    pub fn purge_expired_trash(&self, max_days: i64) -> Result<usize, String> {
+        let cutoff = Utc::now() - ChronoDuration::days(max_days);
+        let items = self.list_trash()?;
+        let mut purged = 0usize;
+        for item in items {
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&item.deleted_at) {
+                if dt.with_timezone(&Utc) < cutoff && self.purge_trash_item(&item.id)? {
+                    purged += 1;
+                }
+            }
+        }
+        Ok(purged)
+    }
+
+    // --- Répétition espacée (SM-2) & Statistiques d'étude ---
+
+    /// Récupère l'état SM-2 d'une carte dans SQLite.
+    pub fn get_srs_card(&self, deck_id: &str, card_index: usize) -> Option<SrsCardState> {
+        let conn = self.connect().ok()?;
+        conn.query_row(
+            "SELECT deck_id, card_index, repetitions, interval_days, ease_factor, due_date, last_reviewed, total_reviews, total_correct
+             FROM srs_cards WHERE deck_id = ?1 AND card_index = ?2",
+            params![deck_id, card_index as i64],
+            |row| {
+                Ok(SrsCardState {
+                    deck_id: row.get(0)?,
+                    card_index: row.get::<_, i64>(1)? as usize,
+                    repetitions: row.get::<_, i64>(2)? as u32,
+                    interval_days: row.get::<_, i64>(3)? as u32,
+                    ease_factor: row.get(4)?,
+                    due_date: row.get(5)?,
+                    last_reviewed: row.get(6)?,
+                    total_reviews: row.get::<_, i64>(7)? as u32,
+                    total_correct: row.get::<_, i64>(8)? as u32,
+                })
+            },
+        )
+        .ok()
+    }
+
+    /// Enregistre ou met à jour l'état SM-2 d'une carte.
+    pub fn upsert_srs_card(&self, st: &SrsCardState) -> Result<(), String> {
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT INTO srs_cards (deck_id, card_index, repetitions, interval_days, ease_factor, due_date, last_reviewed, total_reviews, total_correct)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(deck_id, card_index) DO UPDATE SET
+               repetitions = excluded.repetitions,
+               interval_days = excluded.interval_days,
+               ease_factor = excluded.ease_factor,
+               due_date = excluded.due_date,
+               last_reviewed = excluded.last_reviewed,
+               total_reviews = excluded.total_reviews,
+               total_correct = excluded.total_correct",
+            params![
+                st.deck_id,
+                st.card_index as i64,
+                st.repetitions as i64,
+                st.interval_days as i64,
+                st.ease_factor,
+                st.due_date,
+                st.last_reviewed,
+                st.total_reviews as i64,
+                st.total_correct as i64,
+            ],
+        )
+        .map_err(|e| format!("Erreur sauvegarde SRS : {e}"))?;
+        Ok(())
+    }
+
+    /// Compte le nombre de cartes dues aujourd'hui (pour un deck ou tous les decks).
+    pub fn count_due_cards(&self, deck_id: Option<&str>) -> usize {
+        let today = Utc::now().date_naive();
+        let decks = self.list_decks().unwrap_or_default();
+        let mut due = 0usize;
+        for deck in decks {
+            if let Some(target) = deck_id {
+                if deck.id != target {
+                    continue;
+                }
+            }
+            for idx in 0..deck.items.len() {
+                match self.get_srs_card(&deck.id, idx) {
+                    None => due += 1,
+                    Some(st) => {
+                        if let Ok(d) = NaiveDate::parse_from_str(&st.due_date, "%Y-%m-%d") {
+                            if d <= today {
+                                due += 1;
+                            }
+                        } else {
+                            due += 1;
+                        }
+                    }
+                }
+            }
+        }
+        due
+    }
+
+    /// Enregistre une session Pomodoro complétée pour une matière.
+    pub fn record_study_session(&self, subject: &str, duration_secs: u32) -> Result<(), String> {
+        let conn = self.connect()?;
+        let id = Uuid::new_v4().simple().to_string();
+        let safe_sub = sanitize_segment(subject, "Général");
+        conn.execute(
+            "INSERT INTO study_sessions (id, subject, duration_secs, completed_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, safe_sub, duration_secs as i64, now_iso()],
+        )
+        .map_err(|e| format!("Erreur enregistrement session : {e}"))?;
+        Ok(())
+    }
+
+    /// Calcule les statistiques de progression, Focus et préparation aux examens par matière.
+    pub fn get_subject_progress(&self) -> Vec<SubjectProgress> {
+        let subjects = self.list_subjects().unwrap_or_default();
+        let decks = self.list_decks().unwrap_or_default();
+        let conn = self.connect().ok();
+        let today = Utc::now().date_naive();
+        let mut out = Vec::with_capacity(subjects.len());
+
+        for sub in subjects {
+            let focus_secs: u32 = conn
+                .as_ref()
+                .and_then(|c| {
+                    c.query_row(
+                        "SELECT COALESCE(SUM(duration_secs), 0) FROM study_sessions WHERE lower(subject) = lower(?1)",
+                        params![sub.name],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .ok()
+                })
+                .unwrap_or(0)
+                .max(0) as u32;
+            let focus_minutes = focus_secs / 60;
+
+            let mut total_cards = 0usize;
+            let mut due_cards = 0usize;
+            let mut reviews_sum = 0u32;
+            let mut correct_sum = 0u32;
+
+            for d in decks.iter().filter(|d| d.subject.eq_ignore_ascii_case(&sub.name)) {
+                total_cards += d.items.len();
+                for idx in 0..d.items.len() {
+                    if let Some(srs) = self.get_srs_card(&d.id, idx) {
+                        reviews_sum += srs.total_reviews;
+                        correct_sum += srs.total_correct;
+                        if NaiveDate::parse_from_str(&srs.due_date, "%Y-%m-%d")
+                            .map(|dt| dt <= today)
+                            .unwrap_or(true)
+                        {
+                            due_cards += 1;
+                        }
+                    } else {
+                        due_cards += 1;
+                    }
+                }
+            }
+
+            let mastery_pct = if reviews_sum > 0 {
+                ((correct_sum * 100) / reviews_sum).min(100)
+            } else {
+                0
+            };
+
+            let cards_up_to_date = if total_cards > 0 {
+                (((total_cards.saturating_sub(due_cards)) * 100) / total_cards) as u32
+            } else if sub.note_count > 0 {
+                40
+            } else {
+                0
+            };
+            let focus_score = (focus_minutes * 2).min(100);
+            let readiness_pct = ((mastery_pct * 5 + cards_up_to_date * 3 + focus_score * 2) / 10).min(100);
+
+            out.push(SubjectProgress {
+                subject: sub.name,
+                note_count: sub.note_count,
+                focus_minutes,
+                total_cards,
+                due_cards,
+                mastery_pct,
+                readiness_pct,
+            });
+        }
+        out
     }
 
     /// Remplace le contenu d'un schéma existant dans `assets/`.

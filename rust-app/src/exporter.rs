@@ -12,6 +12,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::models::NoteDetail;
 use crate::storage::Storage;
+use crate::syntax::{highlight_code_html, highlight_code_lines};
 
 fn img_pattern_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -63,13 +64,27 @@ fn inline_tokens_re() -> &'static Regex {
     })
 }
 
+fn checkbox_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[-*+]\s+\[([ xX])\]\s+(.*)$").expect("valid checkbox regex"))
+}
+
+fn callout_head_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\[!([A-Za-zÀ-ÖØ-öø-ÿ_]+)\]\s*(.*)$").expect("valid callout regex")
+    })
+}
+
 #[derive(Debug, Clone)]
 enum Block {
     Heading { level: usize, text: String },
     Paragraph { text: String },
     Quote { text: String },
-    Code { text: String },
+    Callout { kind: String, title: String, text: String },
+    Code { lang: String, text: String },
     List { ordered: bool, items: Vec<String> },
+    CheckItem { checked: bool, text: String },
     Table { header: Vec<String>, rows: Vec<Vec<String>> },
     Image { alt: String, filename: String },
 }
@@ -95,8 +110,9 @@ fn parse_blocks(markdown_text: &str) -> Vec<Block> {
             continue;
         }
 
-        // Bloc de code ```
-        if stripped.starts_with("```") {
+        // Bloc de code ```lang
+        if let Some(rest) = stripped.strip_prefix("```") {
+            let lang = rest.trim().to_string();
             let mut code_lines = Vec::new();
             i += 1;
             while i < n && !lines[i].trim().starts_with("```") {
@@ -107,8 +123,46 @@ fn parse_blocks(markdown_text: &str) -> Vec<Block> {
                 i += 1;
             }
             blocks.push(Block::Code {
+                lang,
                 text: code_lines.join("\n"),
             });
+            continue;
+        }
+
+        // Citation > ou Callout > [!TYPE]
+        if stripped.starts_with('>') {
+            let mut q_lines = Vec::new();
+            while i < n && lines[i].trim().starts_with('>') {
+                let q = lines[i].trim().trim_start_matches('>').trim();
+                q_lines.push(q);
+                i += 1;
+            }
+            if let Some(first) = q_lines.first() {
+                if let Some(cap) = callout_head_re().captures(first) {
+                    let kind = cap.get(1).map_or("NOTE", |m| m.as_str()).to_uppercase();
+                    let title = cap.get(2).map_or("", |m| m.as_str()).trim().to_string();
+                    let final_title = if title.is_empty() { kind.clone() } else { title };
+                    let body_text = q_lines[1..].join("\n");
+                    blocks.push(Block::Callout {
+                        kind,
+                        title: final_title,
+                        text: body_text,
+                    });
+                    continue;
+                }
+            }
+            blocks.push(Block::Quote {
+                text: q_lines.join("\n"),
+            });
+            continue;
+        }
+
+        // Cases à cocher - [ ] / - [x]
+        if let Some(cap) = checkbox_re().captures(stripped) {
+            let checked = cap.get(1).map_or(" ", |m| m.as_str()).eq_ignore_ascii_case("x");
+            let text = cap.get(2).map_or("", |m| m.as_str()).to_string();
+            blocks.push(Block::CheckItem { checked, text });
+            i += 1;
             continue;
         }
 
@@ -132,20 +186,6 @@ fn parse_blocks(markdown_text: &str) -> Vec<Block> {
             let text = cap.get(2).map_or("", |m| m.as_str()).trim().to_string();
             blocks.push(Block::Heading { level, text });
             i += 1;
-            continue;
-        }
-
-        // Citation >
-        if stripped.starts_with('>') {
-            let mut q_lines = Vec::new();
-            while i < n && lines[i].trim().starts_with('>') {
-                let q = lines[i].trim().trim_start_matches('>').trim();
-                q_lines.push(q);
-                i += 1;
-            }
-            blocks.push(Block::Quote {
-                text: q_lines.join("\n"),
-            });
             continue;
         }
 
@@ -324,8 +364,30 @@ pub fn export_html(note: &NoteDetail, storage: &Storage) -> Vec<u8> {
                 let formatted = render_inline_html(&text).replace('\n', "<br>");
                 body_parts.push(format!("<blockquote>{formatted}</blockquote>"));
             }
-            Block::Code { text } => {
-                body_parts.push(format!("<pre><code>{}</code></pre>", escape_html(&text)));
+            Block::Callout { kind, title, text } => {
+                let cls = if kind.contains("ATTENTION") || kind.contains("WARNING") {
+                    "callout callout-danger"
+                } else {
+                    "callout"
+                };
+                let formatted = render_inline_html(&text).replace('\n', "<br>");
+                body_parts.push(format!(
+                    "<div class=\"{cls}\"><div class=\"callout-title\">{}</div><div>{formatted}</div></div>",
+                    escape_html(&title)
+                ));
+            }
+            Block::CheckItem { checked, text } => {
+                let mark = if checked { "☑" } else { "☐" };
+                body_parts.push(format!(
+                    "<div class=\"check-item\"><span>{mark}</span> <span>{}</span></div>",
+                    render_inline_html(&text)
+                ));
+            }
+            Block::Code { lang, text } => {
+                body_parts.push(format!(
+                    "<pre><code>{}</code></pre>",
+                    highlight_code_html(&text, &lang)
+                ));
             }
             Block::List { ordered, items } => {
                 let tag = if ordered { "ol" } else { "ul" };
@@ -406,6 +468,10 @@ pub fn export_html(note: &NoteDetail, storage: &Storage) -> Vec<u8> {
     code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #f7f6f3; padding: 2px 5px; border-radius: 4px; font-size: 0.9em; }}
     pre code {{ background: transparent; padding: 0; }}
     blockquote {{ border-left: 3px solid #37352f; margin: 12px 0; padding: 4px 14px; color: #555; }}
+    .callout {{ border: 1px solid #d0e2ff; border-left: 4px solid #007aff; background: #f5f9ff; border-radius: 10px; padding: 10px 14px; margin: 12px 0; }}
+    .callout-danger {{ border-color: #ffd5d2; border-left-color: #ff3b30; background: #fff6f5; }}
+    .callout-title {{ font-weight: 700; margin-bottom: 4px; }}
+    .check-item {{ margin: 4px 0; }}
     table {{ border-collapse: collapse; width: 100%; margin: 14px 0; }}
     th, td {{ border: 1px solid #e9e9e7; padding: 7px 10px; text-align: left; }}
     th {{ background: #f7f7f5; }}
@@ -548,7 +614,30 @@ pub fn export_docx(note: &NoteDetail, storage: &Storage) -> Result<Vec<u8>, Stri
                     docx_inline_runs(&text)
                 ));
             }
-            Block::Code { text } => {
+            Block::Callout { kind, title, text } => {
+                let is_danger = kind.contains("ATTENTION") || kind.contains("WARNING");
+                let bar = if is_danger { "FF3B30" } else { "007AFF" };
+                let fill = if is_danger { "FFF6F5" } else { "F5F9FF" };
+                body.push_str(&format!(
+                    "<w:p><w:pPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/><w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"{bar}\"/></w:pBdr></w:pPr>{}</w:p>",
+                    docx_run_plain(&format!("[{kind}] {title}"), &format!("<w:b/><w:color w:val=\"{bar}\"/>"))
+                ));
+                if !text.is_empty() {
+                    body.push_str(&format!(
+                        "<w:p><w:pPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/><w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"{bar}\"/></w:pBdr></w:pPr>{}</w:p>",
+                        docx_inline_runs(&text)
+                    ));
+                }
+            }
+            Block::CheckItem { checked, text } => {
+                let box_ch = if checked { "☑ " } else { "☐ " };
+                body.push_str(&format!(
+                    "<w:p><w:pPr><w:ind w:left=\"360\"/></w:pPr>{}{}</w:p>",
+                    docx_run_plain(box_ch, ""),
+                    docx_inline_runs(&text)
+                ));
+            }
+            Block::Code { text, .. } => {
                 body.push_str(&format!(
                     "<w:p><w:pPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F7F6F3\"/><w:spacing w:before=\"120\" w:after=\"120\"/></w:pPr>{}</w:p>",
                     docx_run_plain(
@@ -1193,6 +1282,39 @@ impl PdfBuilder {
         self.space(6.0);
     }
 
+    fn draw_highlighted_code(&mut self, code: &str, lang: &str) {
+        let lines = highlight_code_lines(code, lang, false);
+        let x = self.margin_x + 6.0;
+        let max_w = self.usable_w() - 6.0;
+        let font_size = 9.0;
+        let line_height = 13.5;
+
+        for spans in lines {
+            self.ensure_space(line_height);
+            let top_y = self.cursor_y;
+            let baseline_y = top_y - font_size * 0.85;
+            self.current_stream.push_str(&format!(
+                "0.969 0.965 0.953 rg {x:.2} {:.2} {max_w:.2} {line_height:.2} re f\n",
+                top_y - line_height
+            ));
+            let mut cur_x = x + 4.0;
+            for sp in spans {
+                let lit = format_pdf_literal(&sp.text);
+                let r = (sp.r as f64) / 255.0;
+                let g = (sp.g as f64) / 255.0;
+                let b = (sp.b as f64) / 255.0;
+                self.current_stream.push_str(&format!(
+                    "BT /F4 {font_size:.1} Tf {r:.3} {g:.3} {b:.3} rg {cur_x:.2} {baseline_y:.2} Td {lit} Tj ET\n"
+                ));
+                cur_x += estimate_text_width(&sp.text, PdfFont::Courier, font_size);
+                if cur_x > self.margin_x + self.usable_w() - 10.0 {
+                    break;
+                }
+            }
+            self.cursor_y -= line_height;
+        }
+    }
+
     fn build(mut self) -> Vec<u8> {
         if !self.current_stream.is_empty() || self.pages.is_empty() {
             let last = std::mem::take(&mut self.current_stream);
@@ -1378,19 +1500,51 @@ pub fn export_pdf(note: &NoteDetail, storage: &Storage) -> Result<Vec<u8>, Strin
                 );
                 pdf.space(5.0);
             }
-            Block::Code { text } => {
+            Block::Callout { kind, title, text } => {
+                let is_danger = kind.contains("ATTENTION") || kind.contains("WARNING");
+                let bar = if is_danger { (0.95, 0.23, 0.19) } else { (0.0, 0.48, 1.0) };
+                let bg = if is_danger { (1.0, 0.96, 0.96) } else { (0.95, 0.97, 1.0) };
                 pdf.draw_text_block(
-                    &text,
+                    &format!("[{kind}] {title}"),
                     PdfTextStyle {
-                        font: PdfFont::Courier,
-                        font_size: 9.0,
-                        line_height: 13.5,
-                        indent: 4.0,
-                        rgb: text_color,
-                        bg_rgb: Some((0.969, 0.965, 0.953)),
-                        left_bar_rgb: None,
+                        font: PdfFont::HelveticaBold,
+                        font_size: 10.5,
+                        line_height: 16.0,
+                        indent: 14.0,
+                        rgb: bar,
+                        bg_rgb: Some(bg),
+                        left_bar_rgb: Some(bar),
                     },
                 );
+                if !text.is_empty() {
+                    pdf.draw_text_block(
+                        &strip_inline_md(&text),
+                        PdfTextStyle {
+                            font: PdfFont::Helvetica,
+                            font_size: 10.0,
+                            line_height: 15.0,
+                            indent: 14.0,
+                            rgb: text_color,
+                            bg_rgb: Some(bg),
+                            left_bar_rgb: Some(bar),
+                        },
+                    );
+                }
+                pdf.space(6.0);
+            }
+            Block::CheckItem { checked, text } => {
+                let mark = if checked { "[x] " } else { "[ ] " };
+                pdf.draw_text_block(
+                    &format!("{mark}{}", strip_inline_md(&text)),
+                    PdfTextStyle {
+                        line_height: 16.0,
+                        indent: 14.0,
+                        ..Default::default()
+                    },
+                );
+            }
+            Block::Code { lang, text } => {
+                pdf.draw_highlighted_code(&text, &lang);
                 pdf.space(6.0);
             }
             Block::List { ordered, items } => {
@@ -1457,4 +1611,66 @@ pub fn export_pdf(note: &NoteDetail, storage: &Storage) -> Result<Vec<u8>, Strin
     }
 
     Ok(pdf.build())
+}
+
+/// Exporte tous les cours d'une matière sous forme d'un polycopié PDF unique (page de garde + sommaire).
+pub fn export_subject_polycopie_pdf(
+    subject: &str,
+    notes: &[NoteDetail],
+    storage: &Storage,
+) -> Result<Vec<u8>, String> {
+    let mut combined = format!(
+        "> [!NOTE] Sommaire du polycopié ({} chapitre(s))\n",
+        notes.len()
+    );
+    for (idx, n) in notes.iter().enumerate() {
+        combined.push_str(&format!("> {}. {} ({})\n", idx + 1, n.title, n.kind));
+    }
+    combined.push('\n');
+    for (idx, n) in notes.iter().enumerate() {
+        combined.push_str(&format!("# {}. {}\n\n{}\n\n", idx + 1, n.title, n.content.trim()));
+    }
+    let synthetic = NoteDetail {
+        id: format!("{subject}/polycopie"),
+        title: format!("Polycopié — {subject}"),
+        subject: subject.to_string(),
+        tags: vec!["polycopié".to_string()],
+        kind: crate::models::NoteKind::Cours,
+        created_at: String::new(),
+        updated_at: String::new(),
+        excerpt: String::new(),
+        content: combined,
+    };
+    export_pdf(&synthetic, storage)
+}
+
+/// Exporte tous les cours d'une matière sous forme d'un polycopié Word `.docx` unique (sommaire + chapitres).
+pub fn export_subject_polycopie_docx(
+    subject: &str,
+    notes: &[NoteDetail],
+    storage: &Storage,
+) -> Result<Vec<u8>, String> {
+    let mut combined = format!(
+        "> [!NOTE] Sommaire du polycopié ({} chapitre(s))\n",
+        notes.len()
+    );
+    for (idx, n) in notes.iter().enumerate() {
+        combined.push_str(&format!("> {}. {} ({})\n", idx + 1, n.title, n.kind));
+    }
+    combined.push('\n');
+    for (idx, n) in notes.iter().enumerate() {
+        combined.push_str(&format!("# {}. {}\n\n{}\n\n", idx + 1, n.title, n.content.trim()));
+    }
+    let synthetic = NoteDetail {
+        id: format!("{subject}/polycopie"),
+        title: format!("Polycopié — {subject}"),
+        subject: subject.to_string(),
+        tags: vec!["polycopié".to_string()],
+        kind: crate::models::NoteKind::Cours,
+        created_at: String::new(),
+        updated_at: String::new(),
+        excerpt: String::new(),
+        content: combined,
+    };
+    export_docx(&synthetic, storage)
 }

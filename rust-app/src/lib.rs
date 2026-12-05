@@ -1,9 +1,15 @@
+pub mod audio;
+pub mod backup;
+pub mod doc_import;
 pub mod exporter;
 pub mod grammar;
 pub mod importer;
 pub mod models;
 pub mod prompt_builder;
+pub mod srs;
 pub mod storage;
+pub mod syntax;
+pub mod templates;
 
 #[cfg(test)]
 mod tests {
@@ -15,7 +21,12 @@ mod tests {
     use tempfile::TempDir;
     use zip::ZipArchive;
 
-    use crate::exporter::{export_docx, export_html, export_markdown, export_pdf, export_txt};
+    use crate::exporter::{
+        export_docx, export_html, export_markdown, export_pdf, export_subject_polycopie_docx,
+        export_subject_polycopie_pdf, export_txt,
+    };
+    use crate::backup::{export_full_backup_zip, sync_to_folder};
+    use crate::doc_import::import_docx_to_markdown;
     use crate::grammar::{check_grammar, check_grammar_at, mask_markdown_non_prose};
     use crate::importer::extract_revision_decks;
     use crate::models::{
@@ -23,9 +34,13 @@ mod tests {
         PromptRequest,
     };
     use crate::prompt_builder::{build_document_conversion_prompt, build_prompt};
+    use crate::srs::{export_deck_anki_apkg, export_deck_anki_csv, sm2_review};
     use crate::storage::{
-        make_excerpt, parse_markdown_file, sanitize_segment, slugify_filename, Storage,
+        extract_wikilinks, make_excerpt, parse_markdown_file, sanitize_segment, slugify_filename,
+        Storage,
     };
+    use crate::syntax::{highlight_code_html, highlight_code_lines};
+    use crate::templates::all_templates;
 
     const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
@@ -374,6 +389,11 @@ Voici tes révisions basées sur le cours !
             pinned_note_ids: vec!["Maths/algebre".to_string()],
             open_tab_ids: vec!["Maths/algebre".to_string(), "Algo/tri".to_string()],
             export_dir: Some("/home/maxime/Downloads".to_string()),
+            sync_dir: Some("/tmp/cahier-sync".to_string()),
+            editor_font_size: 16,
+            reading_width: 920,
+            high_contrast: true,
+            dyslexia_mode: true,
         };
         s1.save_settings(&updated).unwrap();
         assert!(tmp.path().join("settings.json").exists());
@@ -603,5 +623,117 @@ Voici tes révisions basées sur le cours !
         let pdf = export_pdf(&long_note, &storage).unwrap();
         let pdf_str = String::from_utf8_lossy(&pdf);
         assert!(pdf_str.contains("/Count 2") || pdf_str.contains("/Count 3") || pdf_str.contains("/Count 4"));
+    }
+
+    #[test]
+    fn test_syntax_highlighting_and_templates() {
+        let lines = highlight_code_lines("def fib(n):\n    return n\n", "python", false);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].iter().any(|s| s.text.contains("def")));
+
+        let html = highlight_code_html("fn main() { let x = 42; }", "rust");
+        assert!(html.contains("<span style=\"color:#"));
+        assert!(html.contains("main"));
+
+        let tpls = all_templates();
+        assert!(tpls.len() >= 5);
+        assert!(tpls.iter().any(|t| t.id == "tp" && t.content.contains("- [ ]")));
+    }
+
+    #[test]
+    fn test_srs_sm2_and_anki_exports() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let s1 = sm2_review(None, "deck1", 0, 4, today);
+        assert_eq!(s1.repetitions, 1);
+        assert_eq!(s1.interval_days, 1);
+        let s2 = sm2_review(Some(&s1), "deck1", 0, 4, today);
+        assert_eq!(s2.repetitions, 2);
+        assert_eq!(s2.interval_days, 6);
+        let reset = sm2_review(Some(&s2), "deck1", 0, 0, today);
+        assert_eq!(reset.repetitions, 0);
+        assert_eq!(reset.interval_days, 1);
+
+        let deck = crate::models::RevisionDeck {
+            id: "d1".to_string(),
+            title: "Révisions IA".to_string(),
+            subject: "IA".to_string(),
+            deck_type: DeckType::Flashcards,
+            source_note_ids: vec![],
+            items: vec![serde_json::json!({"front": "Qu'est-ce qu'un perceptron ?", "back": "Un classifieur linéaire."})],
+            created_at: "2026-12-05T00:00:00Z".to_string(),
+        };
+        let csv = String::from_utf8(export_deck_anki_csv(&deck)).unwrap();
+        assert!(csv.contains("perceptron\tUn classifieur linéaire.\tIA") || csv.contains("Qu'est-ce qu'un perceptron ?\t"));
+
+        let apkg = export_deck_anki_apkg(&deck).unwrap();
+        assert!(apkg.starts_with(b"PK"));
+        let mut archive = ZipArchive::new(Cursor::new(&apkg)).unwrap();
+        assert!(archive.by_name("collection.anki2").is_ok());
+        assert!(archive.by_name("media").is_ok());
+    }
+
+    #[test]
+    fn test_trash_rename_subject_backlinks_polycopie_docx_import_and_backup() {
+        let tmp = TempDir::new().unwrap();
+        let storage = Storage::new(tmp.path().to_path_buf()).unwrap();
+
+        let math_note = storage
+            .create_note(&NoteCreate {
+                title: "Vecteurs".to_string(),
+                subject: "Maths".to_string(),
+                content: "Produit scalaire et normes.\n\n> [!THEOREME] Cauchy-Schwarz\n> $|u \\cdot v| \\le \\|u\\|\\|v\\|$\n\n- [x] Relu\n".to_string(),
+                tags: vec!["algebre".to_string()],
+                kind: NoteKind::Cours,
+            })
+            .unwrap();
+        let ia_note = storage
+            .create_note(&NoteCreate {
+                title: "Perceptron".to_string(),
+                subject: "IA".to_string(),
+                content: "Voir [[Vecteurs]] pour le produit scalaire.\n\n| Entrée | Poids |\n| --- | --- |\n| x1 | w1 |\n".to_string(),
+                tags: vec!["ia".to_string()],
+                kind: NoteKind::Cours,
+            })
+            .unwrap();
+
+        // Wikilinks & backlinks
+        assert_eq!(extract_wikilinks(&ia_note.content), vec!["Vecteurs"]);
+        let backlinks = storage.find_backlinks(&math_note);
+        assert_eq!(backlinks.len(), 1);
+        assert_eq!(backlinks[0].title, "Perceptron");
+
+        // Trash & restore
+        let trashed = storage.move_note_to_trash(&ia_note.id).unwrap().unwrap();
+        assert_eq!(storage.list_trash().unwrap().len(), 1);
+        assert!(storage.get_note(&ia_note.id).unwrap().is_none());
+        let restored = storage.restore_trash_item(&trashed.id).unwrap().unwrap();
+        assert_eq!(restored, ia_note.id);
+        assert!(storage.get_note(&ia_note.id).unwrap().is_some());
+
+        // Rename subject
+        let moved = storage.rename_subject("IA", "Intelligence Artificielle").unwrap();
+        assert_eq!(moved.len(), 1);
+        let renamed_note = storage.get_note(&moved[0].1).unwrap().unwrap();
+        assert_eq!(renamed_note.subject, "Intelligence Artificielle");
+
+        // Polycopié PDF + DOCX & local DOCX roundtrip import
+        let poly_pdf = export_subject_polycopie_pdf("Maths", &[math_note.clone()], &storage).unwrap();
+        assert!(poly_pdf.starts_with(b"%PDF-1.4"));
+        let poly_docx = export_subject_polycopie_docx("Maths", &[math_note], &storage).unwrap();
+        let docx_file = tmp.path().join("poly.docx");
+        fs::write(&docx_file, &poly_docx).unwrap();
+        let (imp_title, imp_md) = import_docx_to_markdown(&docx_file).unwrap();
+        assert_eq!(imp_title, "poly");
+        assert!(imp_md.contains("Cauchy-Schwarz") || imp_md.contains("Vecteurs"));
+
+        // Backup ZIP & Sync folder
+        let zip_dest = tmp.path().join("backup.zip");
+        let zipped = export_full_backup_zip(tmp.path(), &zip_dest).unwrap();
+        assert!(zipped >= 2);
+        assert!(zip_dest.is_file());
+        let sync_dest = tmp.path().join("cloud");
+        let synced = sync_to_folder(tmp.path(), &sync_dest).unwrap();
+        assert!(synced >= 2);
+        assert!(sync_dest.join("notes/Maths/vecteurs.md").is_file());
     }
 }
