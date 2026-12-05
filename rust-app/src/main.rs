@@ -787,8 +787,9 @@ fn prettify_latex(expr: &str) -> String {
                     .map(|row| {
                         row.split('&')
                             .map(|cell| cell.trim())
+                            .filter(|c| !c.is_empty())
                             .collect::<Vec<_>>()
-                            .join("  ")
+                            .join(" ")
                     })
                     .filter(|r| !r.is_empty())
                     .collect();
@@ -799,6 +800,56 @@ fn prettify_latex(expr: &str) -> String {
                 }
             })
             .into_owned();
+    }
+
+    // Systèmes & tableaux \begin{array}{...}...\end{array}
+    if let Ok(arr_re) = Regex::new(r"(?s)\\begin\{array\}\{[^{}]*\}(.*?)\\end\{array\}") {
+        s = arr_re
+            .replace_all(&s, |caps: &regex::Captures<'_>| {
+                let body = caps.get(1).map_or("", |m| m.as_str()).trim();
+                let rows: Vec<String> = body
+                    .split(r"\\")
+                    .map(|row| {
+                        row.split('&')
+                            .map(|cell| cell.trim())
+                            .filter(|c| !c.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .filter(|r| !r.is_empty())
+                    .collect();
+                format!("{{ {} }}", rows.join("  ;  "))
+            })
+            .into_owned();
+    }
+
+    // \begin{cases}...\end{cases} et \begin{aligned}...\end{aligned}
+    if let Ok(cases_re) = Regex::new(r"(?s)\\begin\{(?:cases|aligned|align\*?)\}(.*?)\\end\{(?:cases|aligned|align\*?)\}") {
+        s = cases_re
+            .replace_all(&s, |caps: &regex::Captures<'_>| {
+                let body = caps.get(1).map_or("", |m| m.as_str()).trim();
+                let rows: Vec<String> = body
+                    .split(r"\\")
+                    .map(|row| {
+                        row.split('&')
+                            .map(|cell| cell.trim())
+                            .filter(|c| !c.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .filter(|r| !r.is_empty())
+                    .collect();
+                rows.join("\n")
+            })
+            .into_owned();
+    }
+
+    // \xrightarrow{...} et \xleftarrow{...}
+    if let Ok(re) = Regex::new(r"\\xrightarrow\{([^{}]*)\}") {
+        s = re.replace_all(&s, "\n  ──($1)──▶  \n").into_owned();
+    }
+    if let Ok(re) = Regex::new(r"\\xleftarrow\{([^{}]*)\}") {
+        s = re.replace_all(&s, "\n  ◀──($1)──  \n").into_owned();
     }
 
     // \text{...}, \mathrm{...}, \operatorname{...}, \mathbf{...}
@@ -851,7 +902,7 @@ fn prettify_latex(expr: &str) -> String {
         s = re.replace_all(&s, "($1)/($2)").into_owned();
     }
 
-    // Commandes LaTeX -> Unicode (les plus longues d'abord)
+    // Commandes LaTeX -> Unicode (les plus longues d'abord, \left/\right AVANT \le !)
     let replacements: &[(&str, &str)] = &[
         (r"\Longleftrightarrow", "⇔"),
         (r"\Leftrightarrow", "⇔"),
@@ -900,6 +951,14 @@ fn prettify_latex(expr: &str) -> String {
         (r"\Theta", "Θ"),
         (r"\Gamma", "Γ"),
         (r"\Lambda", "Λ"),
+        (r"\qquad", "   "),
+        (r"\quad", "  "),
+        (r"\left\{", ""),
+        (r"\right\}", ""),
+        (r"\left.", ""),
+        (r"\right.", ""),
+        (r"\left", ""),
+        (r"\right", ""),
         (r"\neq", "≠"),
         (r"\leq", "≤"),
         (r"\geq", "≥"),
@@ -931,8 +990,6 @@ fn prettify_latex(expr: &str) -> String {
         (r"\rho", "ρ"),
         (r"\tau", "τ"),
         (r"\phi", "φ"),
-        (r"\left", ""),
-        (r"\right", ""),
         (r"\,", " "),
         (r"\;", " "),
         (r"\!", ""),
