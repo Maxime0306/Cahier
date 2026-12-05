@@ -1,7 +1,7 @@
 import { ScrollView, LineEdit, TextEdit, CheckBox, ComboBox, Slider, Palette } from "std-widgets.slint";
 import { ApplePalette, ThemeHelper, AppleBtn, AppleIconBtn, AppleSegment, FolderIcon, NoteKindIcon, SearchIcon } from "theme.slint";
 import {
-    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData,
+    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData, MathPart, MathLine,
     PreviewBlock, LinkItem, OutlineItem, CommandItem,
     RecentNoteCard, PickerNoteItem, GrammarSuggestionItem,
     SymbolItem, DeckSummaryItem, SearchHitItem, TrashEntry, SubjectStatItem
@@ -11,7 +11,7 @@ import { CommandPaletteOverlay } from "overlays.slint";
 
 export {
     Palette,
-    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData,
+    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData, MathPart, MathLine,
     PreviewBlock, LinkItem, OutlineItem, CommandItem,
     RecentNoteCard, PickerNoteItem, GrammarSuggestionItem,
     SymbolItem, DeckSummaryItem, SearchHitItem, TrashEntry, SubjectStatItem
@@ -1760,8 +1760,140 @@ export component AppWindow inherits Window {
                                                     border-width: 1px;
                                                     border-color: root.t.border;
                                                     VerticalLayout {
-                                                        padding: 12px;
-                                                        Text { text: blk.text; font-size: 14px; font-weight: 600; color: root.t.text; horizontal-alignment: center; wrap: word-wrap; }
+                                                        padding: 14px;
+                                                        spacing: 10px;
+                                                        alignment: center;
+
+                                                        if blk.math_lines.length == 0 : Text {
+                                                            text: blk.text;
+                                                            font-size: 14px;
+                                                            font-weight: 600;
+                                                            color: root.t.text;
+                                                            horizontal-alignment: center;
+                                                            wrap: word-wrap;
+                                                        }
+
+                                                        for mline in blk.math_lines : HorizontalLayout {
+                                                            alignment: center;
+                                                            spacing: 6px;
+
+                                                            for part in mline.parts : HorizontalLayout {
+                                                                alignment: center;
+
+                                                                if !part.is_matrix : Text {
+                                                                    text: part.text;
+                                                                    font-size: 14px;
+                                                                    font-weight: 500;
+                                                                    color: root.t.text;
+                                                                    vertical-alignment: center;
+                                                                    wrap: word-wrap;
+                                                                }
+
+                                                                if part.is_matrix : HorizontalLayout {
+                                                                    spacing: 2px;
+                                                                    alignment: center;
+
+                                                                    // Délimiteur gauche (parenthèse courbe, crochet, barre ou accolade)
+                                                                    if part.delim == "(" : Path {
+                                                                        width: 9px;
+                                                                        viewbox-x: 0;
+                                                                        viewbox-y: 0;
+                                                                        viewbox-width: 10;
+                                                                        viewbox-height: 100;
+                                                                        stroke: root.t.text;
+                                                                        stroke-width: 1.6px;
+                                                                        fill: transparent;
+                                                                        commands: "M 9 2 C 1.5 22 1.5 78 9 98";
+                                                                    }
+                                                                    if part.delim == "[" : Path {
+                                                                        width: 8px;
+                                                                        viewbox-x: 0;
+                                                                        viewbox-y: 0;
+                                                                        viewbox-width: 10;
+                                                                        viewbox-height: 100;
+                                                                        stroke: root.t.text;
+                                                                        stroke-width: 1.6px;
+                                                                        fill: transparent;
+                                                                        commands: "M 9 2 L 2 2 L 2 98 L 9 98";
+                                                                    }
+                                                                    if part.delim == "|" : Rectangle {
+                                                                        width: 2px;
+                                                                        background: root.t.text;
+                                                                    }
+                                                                    if part.delim == "{" : Path {
+                                                                        width: 10px;
+                                                                        viewbox-x: 0;
+                                                                        viewbox-y: 0;
+                                                                        viewbox-width: 12;
+                                                                        viewbox-height: 100;
+                                                                        stroke: root.t.text;
+                                                                        stroke-width: 1.6px;
+                                                                        fill: transparent;
+                                                                        commands: "M 11 2 C 5 2 5 10 5 25 L 5 42 C 5 48 2 50 1 50 C 2 50 5 52 5 58 L 5 75 C 5 90 5 98 11 98";
+                                                                    }
+
+                                                                    // Grille 2D des lignes et colonnes de la matrice
+                                                                    VerticalLayout {
+                                                                        padding-top: 4px;
+                                                                        padding-bottom: 4px;
+                                                                        padding-left: 4px;
+                                                                        padding-right: 4px;
+                                                                        spacing: 6px;
+                                                                        alignment: center;
+
+                                                                        for mrow in part.rows : HorizontalLayout {
+                                                                            spacing: 12px;
+                                                                            alignment: center;
+
+                                                                            for cell[cidx] in mrow.cells : HorizontalLayout {
+                                                                                spacing: 10px;
+                                                                                if part.split_col > 0 && cidx == part.split_col : Rectangle {
+                                                                                    width: 1px;
+                                                                                    background: root.t.text_secondary;
+                                                                                }
+                                                                                Text {
+                                                                                    min-width: 22px;
+                                                                                    text: cell;
+                                                                                    font-size: 13.5px;
+                                                                                    font-weight: 500;
+                                                                                    color: root.t.text;
+                                                                                    horizontal-alignment: center;
+                                                                                    vertical-alignment: center;
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+
+                                                                    // Délimiteur droit
+                                                                    if part.delim == "(" : Path {
+                                                                        width: 9px;
+                                                                        viewbox-x: 0;
+                                                                        viewbox-y: 0;
+                                                                        viewbox-width: 10;
+                                                                        viewbox-height: 100;
+                                                                        stroke: root.t.text;
+                                                                        stroke-width: 1.6px;
+                                                                        fill: transparent;
+                                                                        commands: "M 1 2 C 8.5 22 8.5 78 1 98";
+                                                                    }
+                                                                    if part.delim == "[" : Path {
+                                                                        width: 8px;
+                                                                        viewbox-x: 0;
+                                                                        viewbox-y: 0;
+                                                                        viewbox-width: 10;
+                                                                        viewbox-height: 100;
+                                                                        stroke: root.t.text;
+                                                                        stroke-width: 1.6px;
+                                                                        fill: transparent;
+                                                                        commands: "M 1 2 L 8 2 L 8 98 L 1 98";
+                                                                    }
+                                                                    if part.delim == "|" : Rectangle {
+                                                                        width: 2px;
+                                                                        background: root.t.text;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
 

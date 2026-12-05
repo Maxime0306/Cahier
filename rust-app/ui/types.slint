@@ -30,6 +30,18 @@ export struct TableRowData {
     cells: [string],
 }
 
+export struct MathPart {
+    is_matrix: bool,
+    text: string,
+    delim: string, // "(" | "[" | "|" | "{"
+    split_col: int,
+    rows: [TableRowData],
+}
+
+export struct MathLine {
+    parts: [MathPart],
+}
+
 export struct PreviewBlock {
     kind: string, // "h1" | "h2" | "h3" | "h4" | "hr" | "paragraph" | "list" | "checkbox" | "quote" | "callout" | "code" | "table" | "math" | "image" | "audio"
     text: string,
@@ -46,6 +58,7 @@ export struct PreviewBlock {
     code_lines: [CodeLine],
     table_header: [string],
     table_rows: [TableRowData],
+    math_lines: [MathLine],
     audio_filename: string,
     audio_label: string,
 }

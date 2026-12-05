@@ -729,6 +729,7 @@ fn empty_preview_block() -> PreviewBlock {
         code_lines: ModelRc::default(),
         table_header: ModelRc::default(),
         table_rows: ModelRc::default(),
+        math_lines: ModelRc::default(),
         audio_filename: "".into(),
         audio_label: "".into(),
     }
@@ -767,10 +768,67 @@ fn to_subscript(s: &str) -> String {
     out
 }
 
+/// Remplace une commande LaTeX à argument entre accolades imbriquées (ex: `\substack{...}`, `\xrightarrow{...}`).
+fn replace_balanced_cmd<F>(input: &str, cmd: &str, mut transform: F) -> String
+where
+    F: FnMut(&str) -> String,
+{
+    let needle = format!("{cmd}{{");
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find(&needle) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + needle.len()..];
+        let mut depth = 1usize;
+        let mut end_idx = None;
+        for (i, ch) in after.char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end_idx = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(end) = end_idx {
+            out.push_str(&transform(&after[..end]));
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[pos..]);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn prettify_latex(expr: &str) -> String {
     let mut s = expr.trim().to_string();
 
-    // Matrices \begin{pmatrix} ... \end{pmatrix} / bmatrix / vmatrix
+    // Déplier \substack{...} avec accolades imbriquées en priorité
+    s = replace_balanced_cmd(&s, r"\substack", |inner| {
+        inner
+            .split(r"\\")
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ; ")
+    });
+
+    // Flèches annotées avec accolades potentiellement imbriquées
+    s = replace_balanced_cmd(&s, r"\xrightarrow", |inner| {
+        format!(" ──({})──▶ ", prettify_latex(inner))
+    });
+    s = replace_balanced_cmd(&s, r"\xleftarrow", |inner| {
+        format!(" ◀──({})── ", prettify_latex(inner))
+    });
+
+    // Matrices inline (lorsqu'utilisées dans un paragraphe $...$)
     if let Ok(mat_re) = Regex::new(r"(?s)\\begin\{([pbvV]?)matrix\}(.*?)\\end\{[pbvV]?matrix\}") {
         s = mat_re
             .replace_all(&s, |caps: &regex::Captures<'_>| {
@@ -802,7 +860,7 @@ fn prettify_latex(expr: &str) -> String {
             .into_owned();
     }
 
-    // Systèmes & tableaux \begin{array}{...}...\end{array}
+    // Systèmes & tableaux inline \begin{array}{...}...\end{array}
     if let Ok(arr_re) = Regex::new(r"(?s)\\begin\{array\}\{[^{}]*\}(.*?)\\end\{array\}") {
         s = arr_re
             .replace_all(&s, |caps: &regex::Captures<'_>| {
@@ -842,14 +900,6 @@ fn prettify_latex(expr: &str) -> String {
                 rows.join("\n")
             })
             .into_owned();
-    }
-
-    // \xrightarrow{...} et \xleftarrow{...}
-    if let Ok(re) = Regex::new(r"\\xrightarrow\{([^{}]*)\}") {
-        s = re.replace_all(&s, "\n  ──($1)──▶  \n").into_owned();
-    }
-    if let Ok(re) = Regex::new(r"\\xleftarrow\{([^{}]*)\}") {
-        s = re.replace_all(&s, "\n  ◀──($1)──  \n").into_owned();
     }
 
     // \text{...}, \mathrm{...}, \operatorname{...}, \mathbf{...}
@@ -951,6 +1001,11 @@ fn prettify_latex(expr: &str) -> String {
         (r"\Theta", "Θ"),
         (r"\Gamma", "Γ"),
         (r"\Lambda", "Λ"),
+        (r"\cdots", "⋯"),
+        (r"\ldots", "…"),
+        (r"\vdots", "⋮"),
+        (r"\ddots", "⋱"),
+        (r"\dots", "…"),
         (r"\qquad", "   "),
         (r"\quad", "  "),
         (r"\left\{", ""),
@@ -1023,11 +1078,173 @@ fn prettify_latex(expr: &str) -> String {
             .into_owned();
     }
 
+    // Nettoyer un éventuel "_" résiduel devant une lettre calligraphique (ex: X_𝒞 -> X𝒞)
+    if let Ok(re) = Regex::new(r"_([ℬ𝒞ℰℱℒℳ𝒫])") {
+        s = re.replace_all(&s, "$1").into_owned();
+    }
+
     // Nettoyer espaces multiples
     if let Ok(re) = Regex::new(r"[ \t]{2,}") {
         s = re.replace_all(&s, " ").into_owned();
     }
     s.trim().to_string()
+}
+
+fn parse_array_split_col(spec: &str) -> i32 {
+    let mut cols_before = 0i32;
+    for ch in spec.chars() {
+        if ch == '|' {
+            return cols_before;
+        }
+        if matches!(ch, 'l' | 'c' | 'r') {
+            cols_before += 1;
+        }
+    }
+    0
+}
+
+fn build_matrix_part(body: &str, delim: &str, split_col: i32) -> MathPart {
+    let mut raw_rows: Vec<Vec<SharedString>> = Vec::new();
+    for raw_row in body.trim().split(r"\\") {
+        let trimmed = raw_row.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cells: Vec<SharedString> = trimmed
+            .split('&')
+            .map(|c| prettify_latex(c.trim()).into())
+            .collect();
+        if !cells.is_empty() {
+            raw_rows.push(cells);
+        }
+    }
+    let max_cols = raw_rows.iter().map(|r| r.len()).max().unwrap_or(1);
+    let rows_ui: Vec<TableRowData> = raw_rows
+        .into_iter()
+        .map(|mut r| {
+            r.resize(max_cols, "".into());
+            TableRowData {
+                cells: ModelRc::new(VecModel::from(r)),
+            }
+        })
+        .collect();
+
+    MathPart {
+        is_matrix: true,
+        text: "".into(),
+        delim: delim.into(),
+        split_col,
+        rows: ModelRc::new(VecModel::from(rows_ui)),
+    }
+}
+
+fn parse_math_line_parts(line_expr: &str) -> Vec<MathPart> {
+    let env_re = Regex::new(
+        r"(?s)(?:\\left\s*\\?([(\[|{])\s*)?\\begin\{(pmatrix|bmatrix|vmatrix|Vmatrix|matrix|array|cases)\}(?:\{([^{}]*)\})?(.*?)\\end\{(?:pmatrix|bmatrix|vmatrix|Vmatrix|matrix|array|cases)\}(?:\s*\\right\s*\\?([)\]|.}]))?",
+    )
+    .unwrap();
+
+    let mut parts = Vec::new();
+    let mut last = 0usize;
+    for caps in env_re.captures_iter(line_expr) {
+        let m = caps.get(0).unwrap();
+        if m.start() > last {
+            let txt = prettify_latex(&line_expr[last..m.start()]);
+            if !txt.is_empty() {
+                parts.push(MathPart {
+                    is_matrix: false,
+                    text: txt.into(),
+                    delim: "".into(),
+                    split_col: 0,
+                    rows: ModelRc::default(),
+                });
+            }
+        }
+        let left_d = caps.get(1).map_or("", |x| x.as_str());
+        let env = caps.get(2).map_or("pmatrix", |x| x.as_str());
+        let spec = caps.get(3).map_or("", |x| x.as_str());
+        let body = caps.get(4).map_or("", |x| x.as_str());
+
+        let delim = if !left_d.is_empty() {
+            left_d
+        } else {
+            match env {
+                "bmatrix" => "[",
+                "vmatrix" | "Vmatrix" => "|",
+                "cases" => "{",
+                _ => "(",
+            }
+        };
+        let split_col = if env == "array" {
+            parse_array_split_col(spec)
+        } else {
+            0
+        };
+        parts.push(build_matrix_part(body, delim, split_col));
+        last = m.end();
+    }
+
+    if last < line_expr.len() {
+        let txt = prettify_latex(&line_expr[last..]);
+        if !txt.is_empty() {
+            parts.push(MathPart {
+                is_matrix: false,
+                text: txt.into(),
+                delim: "".into(),
+                split_col: 0,
+                rows: ModelRc::default(),
+            });
+        }
+    }
+    parts
+}
+
+fn parse_display_math_lines(raw_expr: &str) -> Vec<MathLine> {
+    // 1. Déplier \substack{...} puis découper sur \xrightarrow / \xleftarrow en lignes séparées
+    let mut expr = replace_balanced_cmd(raw_expr.trim(), r"\substack", |inner| {
+        inner
+            .split(r"\\")
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("  ;  ")
+    });
+    expr = replace_balanced_cmd(&expr, r"\xrightarrow", |inner| {
+        format!("\n§ARROW§──( {} )──▶§END§\n", prettify_latex(inner))
+    });
+    expr = replace_balanced_cmd(&expr, r"\xleftarrow", |inner| {
+        format!("\n§ARROW§◀──( {} )──§END§\n", prettify_latex(inner))
+    });
+
+    let mut lines = Vec::new();
+    for segment in expr.split('\n') {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(arrow_inner) = trimmed
+            .strip_prefix("§ARROW§")
+            .and_then(|s| s.strip_suffix("§END§"))
+        {
+            lines.push(MathLine {
+                parts: ModelRc::new(VecModel::from(vec![MathPart {
+                    is_matrix: false,
+                    text: arrow_inner.into(),
+                    delim: "".into(),
+                    split_col: 0,
+                    rows: ModelRc::default(),
+                }])),
+            });
+        } else {
+            let parts = parse_math_line_parts(trimmed);
+            if !parts.is_empty() {
+                lines.push(MathLine {
+                    parts: ModelRc::new(VecModel::from(parts)),
+                });
+            }
+        }
+    }
+    lines
 }
 
 fn format_md_inline(raw: &str) -> String {
@@ -1162,7 +1379,9 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             i += 1;
             let mut blk = empty_preview_block();
             blk.kind = "math".into();
+            let math_lines = parse_display_math_lines(&math_text);
             blk.text = prettify_latex(&math_text).into();
+            blk.math_lines = ModelRc::new(VecModel::from(math_lines));
             blocks.push(blk);
             continue;
         }
