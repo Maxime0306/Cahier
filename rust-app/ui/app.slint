@@ -247,6 +247,9 @@ export component AppWindow inherits Window {
     in-out property <bool> ai_strict_only: false;
     in-out property <string> generated_prompt: "";
     in property <string> prompt_stats: "0 car. · ~0 tok.";
+    in property <int> prompt_schemas_count: 0;
+    callback open_prompt_schemas_dir_requested();
+    callback export_prompt_pdf_requested();
 
     in-out property <int> convert_fidelity_index: 0;
     in-out property <string> convert_extra: "";
@@ -2439,6 +2442,42 @@ export component AppWindow inherits Window {
                                 variant: "secondary";
                                 theme: root.t;
                                 clicked => { root.copy_text_requested(root.generated_prompt); }
+                            }
+                            if root.prompt_schemas_count > 0 : Rectangle {
+                                border-radius: 10px;
+                                background: root.t.accent_soft;
+                                border-width: 1px;
+                                border-color: root.t.accent;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: @tr("{} schéma(s) détecté(s) — joignez-les à Gemini pour qu'il les voie :", root.prompt_schemas_count);
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: root.t.accent;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        AppleBtn {
+                                            horizontal-stretch: 1;
+                                            label: "Ouvrir les schémas (PNG)";
+                                            compact: true;
+                                            variant: "secondary";
+                                            theme: root.t;
+                                            clicked => { root.open_prompt_schemas_dir_requested(); }
+                                        }
+                                        AppleBtn {
+                                            horizontal-stretch: 1;
+                                            label: "Exporter PDF avec schémas";
+                                            compact: true;
+                                            variant: "secondary";
+                                            theme: root.t;
+                                            clicked => { root.export_prompt_pdf_requested(); }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

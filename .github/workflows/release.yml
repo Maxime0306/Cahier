@@ -1,0 +1,90 @@
+name: Release Cahier (Linux & Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgl1-mesa-dev libgtk-3-dev
+      - name: Build release binary (Linux)
+        working-directory: rust-app
+        run: cargo build --release --bin cahier-rust
+      - name: Package Linux archive
+        run: |
+          mkdir -p dist/cahier-linux
+          cp rust-app/target/release/cahier-rust dist/cahier-linux/cahier
+          cp rust-app/assets/cahier.svg dist/cahier-linux/cahier.svg
+          cat > dist/cahier-linux/install.sh << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"
+          cp "$DIR/cahier" "$HOME/.local/bin/cahier"
+          chmod +x "$HOME/.local/bin/cahier"
+          cp "$DIR/cahier.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/cahier.svg"
+          cat > "$HOME/.local/share/applications/cahier.desktop" << DESK
+          [Desktop Entry]
+          Name=Cahier
+          Comment=Notes de cours locales, Markdown, LaTeX, schémas et révisions
+          Exec=$HOME/.local/bin/cahier
+          Icon=cahier
+          Terminal=false
+          Type=Application
+          Categories=Education;Office;
+          DESK
+          echo "Cahier installé dans votre menu d'applications !"
+          EOF
+          chmod +x dist/cahier-linux/install.sh
+          tar -czf Cahier-Linux-x86_64.tar.gz -C dist cahier-linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cahier-Linux-x86_64
+          path: Cahier-Linux-x86_64.tar.gz
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary (Windows)
+        working-directory: rust-app
+        run: cargo build --release --bin cahier-rust
+      - name: Package Windows ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/Cahier-Windows
+          Copy-Item rust-app/target/release/cahier-rust.exe dist/Cahier-Windows/Cahier.exe
+          Compress-Archive -Path dist/Cahier-Windows/* -DestinationPath Cahier-Windows-x86_64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cahier-Windows-x86_64
+          path: Cahier-Windows-x86_64.zip
+
+  publish-release:
+    needs: [build-linux, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/Cahier-Linux-x86_64/Cahier-Linux-x86_64.tar.gz
+            artifacts/Cahier-Windows-x86_64/Cahier-Windows-x86_64.zip
+          generate_release_notes: true

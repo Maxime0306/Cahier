@@ -99,29 +99,32 @@ impl AudioRecorder {
     }
 }
 
-/// Lance la lecture d'un fichier audio attaché à une note.
+/// Lance la lecture d'un fichier audio attaché à une note (Linux & Windows).
 pub fn play_audio_file(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err("Fichier audio introuvable.".to_string());
     }
-    let spawned = Command::new("pw-play")
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .or_else(|_| {
-            Command::new("ffplay")
-                .args(["-nodisp", "-autoexit"])
-                .arg(path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-        })
-        .or_else(|_| Command::new("xdg-open").arg(path).spawn());
+    #[cfg(target_os = "linux")]
+    {
+        let spawned = Command::new("pw-play")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .or_else(|_| {
+                Command::new("ffplay")
+                    .args(["-nodisp", "-autoexit"])
+                    .arg(path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            });
+        if spawned.is_ok() {
+            return Ok(());
+        }
+    }
 
-    spawned
-        .map(|_| ())
-        .map_err(|e| format!("Impossible de lire le mémo vocal : {e}"))
+    open::that(path).map_err(|e| format!("Impossible de lire le mémo vocal : {e}"))
 }

@@ -1,9 +1,10 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -1672,36 +1673,63 @@ fn resolve_data_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("COURSNOTE_DATA_DIR") {
         return PathBuf::from(custom);
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if cwd.join("data").exists() {
-        return cwd.join("data");
-    }
-    if let Some(parent) = cwd.parent() {
-        if parent.join("data").exists() {
-            return parent.join("data");
+    // 1. Mode portable / développement : dossier `data/` dans le répertoire courant, parent ou à côté du binaire
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join("data").exists() {
+            return cwd.join("data");
+        }
+        if let Some(parent) = cwd.parent() {
+            if parent.join("data").exists() {
+                return parent.join("data");
+            }
         }
     }
-    cwd.join("data")
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if exe_dir.join("data").exists() {
+                return exe_dir.join("data");
+            }
+        }
+    }
+    // 2. Mode application installée (Linux: ~/.local/share/cahier, Windows: %APPDATA%\cahier\Cahier\data)
+    if let Some(proj) = directories::ProjectDirs::from("fr", "cahier", "Cahier") {
+        return proj.data_dir().to_path_buf();
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("data")
 }
 
 fn default_export_dir(data_dir: &std::path::Path) -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        let home_path = PathBuf::from(home);
-        let downloads = home_path.join("Downloads");
-        return downloads;
+    if let Some(user_dirs) = directories::UserDirs::new() {
+        if let Some(dl) = user_dirs.download_dir() {
+            return dl.to_path_buf();
+        }
+        return user_dirs.home_dir().join("Downloads");
+    }
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        return PathBuf::from(home).join("Downloads");
     }
     data_dir.join("exports")
 }
 
 fn expand_tilde(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
+    let home = directories::UserDirs::new()
+        .map(|u| u.home_dir().to_path_buf())
+        .or_else(|| {
+            std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok()
+                .map(PathBuf::from)
+        });
     if trimmed == "~" {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home);
+        if let Some(h) = home {
+            return h;
         }
     } else if let Some(rest) = trimmed.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join(rest);
+        if let Some(h) = home {
+            return h.join(rest);
         }
     }
     PathBuf::from(trimmed)
@@ -1718,8 +1746,15 @@ fn resolve_export_dir(settings: &AppSettings, data_dir: &std::path::Path) -> Pat
 }
 
 fn shorten_home_path(path: &std::path::Path) -> String {
-    if let Ok(home) = std::env::var("HOME") {
-        let home_path = PathBuf::from(&home);
+    let home = directories::UserDirs::new()
+        .map(|u| u.home_dir().to_path_buf())
+        .or_else(|| {
+            std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok()
+                .map(PathBuf::from)
+        });
+    if let Some(home_path) = home {
         if let Ok(rel) = path.strip_prefix(&home_path) {
             if rel.as_os_str().is_empty() {
                 return "~".to_string();
@@ -1765,6 +1800,7 @@ fn apply_theme(ui: &AppWindow, mode: i32) {
     ui.global::<Palette>().set_color_scheme(scheme);
 }
 
+#[allow(dead_code)]
 enum NativeDirPick {
     Selected(PathBuf),
     Cancelled,
@@ -1772,44 +1808,33 @@ enum NativeDirPick {
 }
 
 fn pick_directory_native(initial: &std::path::Path) -> NativeDirPick {
-    let initial_str = format!("{}/", initial.display());
-    if let Ok(out) = Command::new("zenity")
-        .args([
-            "--file-selection",
-            "--directory",
-            "--title=Choisir le dossier d'export",
-            &format!("--filename={initial_str}"),
-        ])
-        .output()
-    {
-        if out.status.success() {
-            let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !picked.is_empty() {
-                return NativeDirPick::Selected(PathBuf::from(picked));
+    let mut dialog = rfd::FileDialog::new().set_title("Choisir le dossier");
+    if initial.is_dir() {
+        dialog = dialog.set_directory(initial);
+    }
+    match dialog.pick_folder() {
+        Some(path) => NativeDirPick::Selected(path),
+        None => NativeDirPick::Cancelled,
+    }
+}
+
+fn collect_selected_schema_files(st: &AppState) -> Vec<PathBuf> {
+    let img_re = Regex::new(r"!\[[^\]]*\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp))(?:\?[^)]*)?\)").unwrap();
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    for id in &st.selected_note_ids {
+        if let Ok(Some(note)) = st.storage.get_note(id) {
+            for cap in img_re.captures_iter(&note.content) {
+                let fname = cap.get(1).map_or("", |m| m.as_str());
+                if seen.insert(fname.to_string()) {
+                    if let Some(p) = st.storage.get_asset_path(fname) {
+                        files.push(p);
+                    }
+                }
             }
         }
-        return NativeDirPick::Cancelled;
     }
-
-    if let Ok(out) = Command::new("kdialog")
-        .args([
-            "--getexistingdirectory",
-            &initial.display().to_string(),
-            "--title",
-            "Choisir le dossier d'export",
-        ])
-        .output()
-    {
-        if out.status.success() {
-            let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !picked.is_empty() {
-                return NativeDirPick::Selected(PathBuf::from(picked));
-            }
-        }
-        return NativeDirPick::Cancelled;
-    }
-
-    NativeDirPick::Unavailable
+    files
 }
 
 fn kind_to_index(kind: &NoteKind) -> i32 {
@@ -2052,6 +2077,7 @@ fn sync_picker(ui: &AppWindow, st: &AppState) {
     }
     ui.set_picker_notes(ModelRc::new(VecModel::from(items)));
     ui.set_picker_selected_count(st.selected_note_ids.len() as i32);
+    ui.set_prompt_schemas_count(collect_selected_schema_files(st).len() as i32);
     if st.selected_excerpt.is_empty() {
         ui.set_excerpt_label("".into());
     } else {
@@ -2513,9 +2539,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         ui.on_open_gemini_web_requested(move || {
-            let _ = Command::new("xdg-open")
-                .arg("https://gemini.google.com/app")
-                .spawn();
+            let _ = open::that("https://gemini.google.com/app");
         });
     }
     {
@@ -3435,7 +3459,80 @@ fn main() -> Result<(), slint::PlatformError> {
             let resp = build_prompt(&req, &notes);
             u.set_generated_prompt(resp.prompt.as_str().into());
             u.set_prompt_stats(format!("{} car. · ~{} tok.", resp.char_count, resp.estimated_tokens).into());
+            u.set_prompt_schemas_count(collect_selected_schema_files(&st).len() as i32);
             persist_ui_settings(&u, &mut st);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_open_prompt_schemas_dir_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let st = st_c.borrow();
+            let schemas = collect_selected_schema_files(&st);
+            if schemas.is_empty() {
+                show_toast(&u, &tt, "Aucun schéma dans les cours sélectionnés.");
+                return;
+            }
+            let out_dir = resolve_export_dir(&st.settings, &st.storage.data_dir)
+                .join("cahier-gemini-schemas");
+            let _ = fs::remove_dir_all(&out_dir);
+            if let Err(e) = fs::create_dir_all(&out_dir) {
+                show_toast(&u, &tt, &format!("Erreur création dossier : {e}"));
+                return;
+            }
+            for src in &schemas {
+                if let Some(name) = src.file_name() {
+                    let _ = fs::copy(src, out_dir.join(name));
+                }
+            }
+            let _ = open::that(&out_dir);
+            show_toast(
+                &u,
+                &tt,
+                &format!(
+                    "{} schéma(s) prêt(s) dans {} — glissez-les dans Gemini !",
+                    schemas.len(),
+                    shorten_home_path(&out_dir)
+                ),
+            );
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_export_prompt_pdf_requested(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let st = st_c.borrow();
+            let mut notes = Vec::new();
+            for id in &st.selected_note_ids {
+                if let Ok(Some(n)) = st.storage.get_note(id) {
+                    notes.push(n);
+                }
+            }
+            if notes.is_empty() {
+                show_toast(&u, &tt, "Sélectionnez au moins un cours.");
+                return;
+            }
+            let export_dir = resolve_export_dir(&st.settings, &st.storage.data_dir);
+            let _ = fs::create_dir_all(&export_dir);
+            let out = export_dir.join("gemini-cours-avec-schemas.pdf");
+            match export_subject_polycopie_pdf("Cours pour Gemini", &notes, &st.storage) {
+                Ok(bytes) => match fs::write(&out, bytes) {
+                    Ok(_) => {
+                        let _ = open::that(&export_dir);
+                        show_toast(
+                            &u,
+                            &tt,
+                            &format!("PDF avec schémas créé : {}", shorten_home_path(&out)),
+                        );
+                    }
+                    Err(e) => show_toast(&u, &tt, &format!("Erreur écriture PDF : {e}")),
+                },
+                Err(e) => show_toast(&u, &tt, &e),
+            }
         });
     }
     {
@@ -4385,33 +4482,26 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
             }
-            // 2. Sinon sélecteur de fichier image natif (zenity)
-            if let Ok(out) = Command::new("zenity")
-                .args([
-                    "--file-selection",
-                    "--title=Choisir une image à insérer",
-                    "--file-filter=Images | *.png *.jpg *.jpeg *.webp",
-                ])
-                .output()
+            // 2. Sinon sélecteur de fichier image natif (Windows & Linux via rfd)
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("Choisir une image à insérer")
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .pick_file()
             {
-                if out.status.success() {
-                    let p_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    let path = PathBuf::from(&p_str);
-                    if let Ok(bytes) = fs::read(&path) {
-                        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png");
-                        if let Ok(fname) = st.storage.save_image_bytes(&bytes, ext, "image") {
-                            let label = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Image");
-                            let mut content = u.get_note_content().to_string();
-                            content.push_str(&format!("\n![{label}](/api/assets/{fname})\n"));
-                            u.set_note_content(content.into());
-                            sync_preview(&u, &st);
-                            save_current_note(&u, &mut st);
-                            show_toast(&u, &tt, "Image importée et insérée !");
-                        }
+                if let Ok(bytes) = fs::read(&path) {
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png");
+                    if let Ok(fname) = st.storage.save_image_bytes(&bytes, ext, "image") {
+                        let label = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Image");
+                        let mut content = u.get_note_content().to_string();
+                        content.push_str(&format!("\n![{label}](/api/assets/{fname})\n"));
+                        u.set_note_content(content.into());
+                        sync_preview(&u, &st);
+                        save_current_note(&u, &mut st);
+                        show_toast(&u, &tt, "Image importée et insérée !");
                     }
                 }
             } else {
-                show_toast(&u, &tt, "Aucune image dans le presse-papiers.");
+                show_toast(&u, &tt, "Aucune image sélectionnée.");
             }
         });
     }
@@ -4469,22 +4559,13 @@ fn main() -> Result<(), slint::PlatformError> {
         let tt = toast_timer.clone();
         ui.on_import_local_doc_requested(move || {
             let Some(u) = ui_w.upgrade() else { return };
-            let Ok(out) = Command::new("zenity")
-                .args([
-                    "--file-selection",
-                    "--title=Importer un PDF ou DOCX en Markdown",
-                    "--file-filter=Documents | *.pdf *.docx *.PDF *.DOCX",
-                ])
-                .output()
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("Importer un PDF ou DOCX en Markdown")
+                .add_filter("Documents", &["pdf", "docx"])
+                .pick_file()
             else {
-                show_toast(&u, &tt, "Zenity requis pour choisir un fichier PDF/DOCX.");
                 return;
             };
-            if !out.status.success() {
-                return;
-            }
-            let p_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let path = PathBuf::from(&p_str);
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
             let res = if ext == "docx" {
                 import_docx_to_markdown(&path)
