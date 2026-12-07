@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -33,10 +35,10 @@ use cahier_core::syntax::{highlight_code_lines, HighlightSpan};
 use cahier_core::templates::template_by_index;
 use chrono::Utc;
 use image::{ImageFormat, Rgba, RgbaImage};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use slint::{
-    Color, ComponentHandle, Image as SlintImage, ModelRc, SharedPixelBuffer, SharedString, Timer,
-    TimerMode, VecModel,
+    Color, ComponentHandle, Image as SlintImage, Model, ModelRc, SharedPixelBuffer, SharedString,
+    Timer, TimerMode, VecModel,
 };
 
 slint::include_modules!();
@@ -721,6 +723,7 @@ fn empty_preview_block() -> PreviewBlock {
         text: "".into(),
         bold_prefix: "".into(),
         italic: false,
+        indent: 0,
         lang: "".into(),
         image: SlintImage::default(),
         image_filename: "".into(),
@@ -742,11 +745,13 @@ fn to_superscript(s: &str) -> String {
     let mut out = String::new();
     for ch in s.chars() {
         let mapped = match ch {
-            '0' => '⁰', '1' => '¹', '2' => '²', '3' => '³', '4' => '⁴',
-            '5' => '⁵', '6' => '⁶', '7' => '⁷', '8' => '⁸', '9' => '⁹',
-            '+' => '⁺', '-' => '⁻', '=' => '⁼', '(' => '⁽', ')' => '⁾',
-            'n' => 'ⁿ', 'i' => 'ⁱ', 'm' => 'ᵐ', 'k' => 'ᵏ', 'T' => 'ᵀ',
-            't' => 'ᵗ', 'x' => 'ˣ', 'p' => 'ᵖ',
+            '0' | '⁰' => '⁰', '1' | '¹' => '¹', '2' | '²' => '²', '3' | '³' => '³',
+            '4' | '⁴' => '⁴', '5' | '⁵' => '⁵', '6' | '⁶' => '⁶', '7' | '⁷' => '⁷',
+            '8' | '⁸' => '⁸', '9' | '⁹' => '⁹',
+            '+' | '⁺' => '⁺', '-' | '⁻' => '⁻', '=' | '⁼' => '⁼', '(' | '⁽' => '⁽', ')' | '⁾' => '⁾',
+            'n' | 'ⁿ' => 'ⁿ', 'i' | 'ⁱ' => 'ⁱ', 'm' | 'ᵐ' => 'ᵐ', 'k' | 'ᵏ' => 'ᵏ',
+            'T' | 'ᵀ' => 'ᵀ', 't' | 'ᵗ' => 'ᵗ', 'x' | 'ˣ' => 'ˣ', 'p' | 'ᵖ' => 'ᵖ',
+            ' ' => ' ',
             _ => return format!("^({s})"),
         };
         out.push(mapped);
@@ -810,6 +815,53 @@ where
     out
 }
 
+fn parse_braced_arg(input: &str) -> Option<(&str, &str)> {
+    let trimmed = input.trim_start();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let after = &trimmed[1..];
+    let mut depth = 1usize;
+    for (i, ch) in after.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((&after[..i], &after[i + 1..]));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Remplace une commande LaTeX à deux arguments entre accolades imbriquées (ex: `\frac{a}{b}`, `\stackrel{?}{=}`).
+fn replace_balanced_cmd2<F>(input: &str, cmd: &str, mut transform: F) -> String
+where
+    F: FnMut(&str, &str) -> String,
+{
+    let needle = format!("{cmd}{{");
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find(&needle) {
+        out.push_str(&rest[..pos]);
+        let after_cmd = &rest[pos + cmd.len()..];
+        if let Some((arg1, rem1)) = parse_braced_arg(after_cmd) {
+            if let Some((arg2, rem2)) = parse_braced_arg(rem1) {
+                out.push_str(&transform(arg1, arg2));
+                rest = rem2;
+                continue;
+            }
+        }
+        out.push_str(&rest[pos..pos + needle.len()]);
+        rest = &rest[pos + needle.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 macro_rules! cached_regex {
     ($name:ident, $pat:expr) => {
         fn $name() -> &'static Regex {
@@ -829,6 +881,10 @@ cached_regex!(rx_latex_vec, r"\\vec\{([^{}]+)\}");
 cached_regex!(rx_latex_overline, r"\\overline\{([^{}]+)\}");
 cached_regex!(rx_latex_sqrt, r"\\sqrt\{([^{}]+)\}");
 cached_regex!(rx_latex_frac, r"\\frac\{([^{}]+)\}\{([^{}]+)\}");
+cached_regex!(rx_latex_hat, r"\\hat\{([^{}]+)\}");
+cached_regex!(rx_latex_tilde, r"\\tilde\{([^{}]+)\}");
+cached_regex!(rx_latex_dot, r"\\dot\{([^{}]+)\}");
+cached_regex!(rx_latex_boxed, r"\\boxed\{([^{}]+)\}");
 cached_regex!(rx_latex_sup_braced, r"\^\{([^{}]+)\}");
 cached_regex!(rx_latex_sup_single, r"\^([0-9a-zA-Z])");
 cached_regex!(rx_latex_sub_braced, r"_\{([^{}]+)\}");
@@ -839,6 +895,7 @@ cached_regex!(
     rx_math_env,
     r"(?s)(?:\\left\s*\\?([(\[|{])\s*)?\\begin\{(pmatrix|bmatrix|vmatrix|Vmatrix|matrix|array|cases)\}(?:\{([^{}]*)\})?(.*?)\\end\{(?:pmatrix|bmatrix|vmatrix|Vmatrix|matrix|array|cases)\}(?:\s*\\right\s*\\?([)\]|.}]))?"
 );
+cached_regex!(rx_md_display_math, r"\$\$([^$\n]+?)\$\$");
 cached_regex!(rx_md_inline_math, r"\$([^$\n]+?)\$");
 cached_regex!(rx_md_bold, r"\*\*(.+?)\*\*");
 cached_regex!(rx_md_italic, r"\*([^*\n]+?)\*");
@@ -902,6 +959,9 @@ fn prettify_latex(expr: &str) -> String {
     }
 
     if s.contains('\\') {
+        if s.contains(r"\phantom{") {
+            s = replace_balanced_cmd(&s, r"\phantom", |_| String::new());
+        }
         if s.contains(r"\substack{") {
             s = replace_balanced_cmd(&s, r"\substack", |inner| {
                 inner
@@ -1021,29 +1081,83 @@ fn prettify_latex(expr: &str) -> String {
                 .into_owned();
         }
 
+        if s.contains(r"\stackrel{") {
+            s = replace_balanced_cmd2(&s, r"\stackrel", |top, bot| {
+                let t = top.trim();
+                let b = bot.trim();
+                if t == "?" && b == "=" {
+                    "≟".to_string()
+                } else {
+                    format!("{} ({})", prettify_latex(b), prettify_latex(t))
+                }
+            });
+        }
+        if s.contains(r"\binom{") {
+            s = replace_balanced_cmd2(&s, r"\binom", |n, k| {
+                format!("C({},{})", prettify_latex(n), prettify_latex(k))
+            });
+        }
+        if s.contains(r"\boxed{") {
+            s = replace_balanced_cmd(&s, r"\boxed", |inner| {
+                format!("[ {} ]", prettify_latex(inner))
+            });
+            s = rx_latex_boxed().replace_all(&s, "[ $1 ]").into_owned();
+        }
         if s.contains(r"\vec{") {
             s = rx_latex_vec().replace_all(&s, "$1⃗").into_owned();
         }
         if s.contains(r"\overline{") {
             s = rx_latex_overline().replace_all(&s, "$1̄").into_owned();
         }
-        if s.contains(r"\sqrt{") {
-            s = rx_latex_sqrt().replace_all(&s, "√($1)").into_owned();
+        if s.contains(r"\hat{") {
+            s = rx_latex_hat().replace_all(&s, "$1̂").into_owned();
         }
-        if s.contains(r"\frac{") {
-            s = rx_latex_frac().replace_all(&s, "($1)/($2)").into_owned();
+        if s.contains(r"\tilde{") {
+            s = rx_latex_tilde().replace_all(&s, "$1̃").into_owned();
+        }
+        if s.contains(r"\dot{") {
+            s = rx_latex_dot().replace_all(&s, "$1̇").into_owned();
+        }
+        if s.contains(r"\sqrt{") {
+            s = replace_balanced_cmd(&s, r"\sqrt", |inner| {
+                format!("√({})", prettify_latex(inner))
+            });
+            if s.contains(r"\sqrt{") {
+                s = rx_latex_sqrt().replace_all(&s, "√($1)").into_owned();
+            }
+        }
+        for _ in 0..2 {
+            if !s.contains(r"\frac{") {
+                break;
+            }
+            s = replace_balanced_cmd2(&s, r"\frac", |num, den| {
+                format!("({})/({})", prettify_latex(num), prettify_latex(den))
+            });
+            if s.contains(r"\frac{") {
+                s = rx_latex_frac().replace_all(&s, "($1)/($2)").into_owned();
+            }
         }
 
         if s.contains('\\') {
+            // Ordre strict des plus longues chaînes aux plus courtes pour éviter toute collision de préfixe
             let replacements: &[(&str, &str)] = &[
                 (r"\Longleftrightarrow", "⇔"),
                 (r"\Leftrightarrow", "⇔"),
                 (r"\leftrightarrow", "↔"),
                 (r"\Longrightarrow", "⇒"),
+                (r"\Longleftarrow", "⇐"),
+                (r"\longrightarrow", "⟶"),
+                (r"\longleftarrow", "⟵"),
+                (r"\longmapsto", "⟼"),
                 (r"\Rightarrow", "⇒"),
+                (r"\Leftarrow", "⇐"),
                 (r"\rightarrow", "→"),
                 (r"\leftarrow", "←"),
+                (r"\implies", "⇒"),
+                (r"\impliedby", "⇐"),
                 (r"\mapsto", "↦"),
+                (r"\displaystyle", ""),
+                (r"\textstyle", ""),
                 (r"\subseteq", "⊆"),
                 (r"\supseteq", "⊇"),
                 (r"\subset", "⊂"),
@@ -1051,6 +1165,8 @@ fn prettify_latex(expr: &str) -> String {
                 (r"\emptyset", "∅"),
                 (r"\varnothing", "∅"),
                 (r"\setminus", "∖"),
+                (r"\backslash", "∖"),
+                (r"\parallel", "∥"),
                 (r"\varepsilon", "ε"),
                 (r"\epsilon", "ε"),
                 (r"\varphi", "φ"),
@@ -1058,13 +1174,21 @@ fn prettify_latex(expr: &str) -> String {
                 (r"\spadesuit", "♠"),
                 (r"\diamondsuit", "♦"),
                 (r"\clubsuit", "♣"),
+                (r"\leqslant", "≤"),
+                (r"\geqslant", "≥"),
                 (r"\forall", "∀"),
                 (r"\exists", "∃"),
                 (r"\nexists", "∄"),
                 (r"\notin", "∉"),
                 (r"\approx", "≈"),
                 (r"\equiv", "≡"),
+                (r"\simeq", "≃"),
+                (r"\cong", "≅"),
+                (r"\propto", "∝"),
                 (r"\times", "×"),
+                (r"\oplus", "⊕"),
+                (r"\otimes", "⊗"),
+                (r"\cdots", "⋯"),
                 (r"\cdot", "·"),
                 (r"\infty", "∞"),
                 (r"\partial", "∂"),
@@ -1077,13 +1201,23 @@ fn prettify_latex(expr: &str) -> String {
                 (r"\lambda", "λ"),
                 (r"\sigma", "σ"),
                 (r"\omega", "ω"),
+                (r"\kappa", "κ"),
+                (r"\zeta", "ζ"),
                 (r"\Delta", "Δ"),
                 (r"\Sigma", "Σ"),
                 (r"\Omega", "Ω"),
                 (r"\Theta", "Θ"),
                 (r"\Gamma", "Γ"),
                 (r"\Lambda", "Λ"),
-                (r"\cdots", "⋯"),
+                (r"\Phi", "Φ"),
+                (r"\Psi", "Ψ"),
+                (r"\Pi", "Π"),
+                (r"\lfloor", "⌊"),
+                (r"\rfloor", "⌋"),
+                (r"\lceil", "⌈"),
+                (r"\rceil", "⌉"),
+                (r"\langle", "⟨"),
+                (r"\rangle", "⟩"),
                 (r"\ldots", "…"),
                 (r"\vdots", "⋮"),
                 (r"\ddots", "⋱"),
@@ -1096,6 +1230,10 @@ fn prettify_latex(expr: &str) -> String {
                 (r"\right.", ""),
                 (r"\left", ""),
                 (r"\right", ""),
+                (r"\Big", ""),
+                (r"\big", ""),
+                (r"\Vert", "‖"),
+                (r"\vert", "|"),
                 (r"\neq", "≠"),
                 (r"\leq", "≤"),
                 (r"\geq", "≥"),
@@ -1114,9 +1252,30 @@ fn prettify_latex(expr: &str) -> String {
                 (r"\lim", "lim"),
                 (r"\log", "log"),
                 (r"\ln", "ln"),
+                (r"\lg", "lg"),
+                (r"\exp", "exp"),
+                (r"\max", "max"),
+                (r"\min", "min"),
+                (r"\sup", "sup"),
+                (r"\inf", "inf"),
+                (r"\arg", "arg"),
+                (r"\deg", "deg"),
+                (r"\gcd", "pgcd"),
+                (r"\Pr", "P"),
                 (r"\sin", "sin"),
                 (r"\cos", "cos"),
                 (r"\tan", "tan"),
+                (r"\perp", "⊥"),
+                (r"\star", "⋆"),
+                (r"\circ", "∘"),
+                (r"\sim", "∼"),
+                (r"\mid", "∣"),
+                (r"\ell", "ℓ"),
+                (r"\chi", "χ"),
+                (r"\psi", "ψ"),
+                (r"\eta", "η"),
+                (r"\xi", "ξ"),
+                (r"\nu", "ν"),
                 (r"\pm", "±"),
                 (r"\to", "→"),
                 (r"\in", "∈"),
@@ -1129,6 +1288,7 @@ fn prettify_latex(expr: &str) -> String {
                 (r"\phi", "φ"),
                 (r"\,", " "),
                 (r"\;", " "),
+                (r"\:", " "),
                 (r"\!", ""),
                 (r"\{", "{"),
                 (r"\}", "}"),
@@ -1143,7 +1303,16 @@ fn prettify_latex(expr: &str) -> String {
 
     if s.contains('^') {
         s = rx_latex_sup_braced()
-            .replace_all(&s, |c: &regex::Captures<'_>| to_superscript(&c[1]))
+            .replace_all(&s, |c: &regex::Captures<'_>| {
+                let inner = if c[1].contains('^') {
+                    rx_latex_sup_single()
+                        .replace_all(&c[1], |c2: &regex::Captures<'_>| to_superscript(&c2[1]))
+                        .into_owned()
+                } else {
+                    c[1].to_string()
+                };
+                to_superscript(&inner)
+            })
             .into_owned();
         if s.contains('^') {
             s = rx_latex_sup_single()
@@ -1185,27 +1354,45 @@ fn parse_array_split_col(spec: &str) -> i32 {
 }
 
 fn build_matrix_part(body: &str, delim: &str, split_col: i32) -> MathPart {
-    let mut raw_rows: Vec<Vec<SharedString>> = Vec::new();
+    let mut raw_rows: Vec<Vec<String>> = Vec::new();
     for raw_row in body.trim().split(r"\\") {
         let trimmed = raw_row.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let cells: Vec<SharedString> = trimmed
+        let cells: Vec<String> = trimmed
             .split('&')
-            .map(|c| prettify_latex(c.trim()).into())
+            .map(|c| prettify_latex(c.trim()))
             .collect();
         if !cells.is_empty() {
             raw_rows.push(cells);
         }
     }
     let max_cols = raw_rows.iter().map(|r| r.len()).max().unwrap_or(1);
-    let rows_ui: Vec<TableRowData> = raw_rows
+    let mut col_widths = vec![24i32; max_cols];
+    for row in &raw_rows {
+        for (c, cell) in row.iter().enumerate() {
+            let w = (cell.chars().count() as i32 * 8 + 12).clamp(22, 180);
+            if w > col_widths[c] {
+                col_widths[c] = w;
+            }
+        }
+    }
+
+    let rows_ui: Vec<MatrixRow> = raw_rows
         .into_iter()
         .map(|mut r| {
-            r.resize(max_cols, "".into());
-            TableRowData {
-                cells: ModelRc::new(VecModel::from(r)),
+            r.resize(max_cols, String::new());
+            let cells: Vec<MatrixCell> = r
+                .into_iter()
+                .enumerate()
+                .map(|(c, txt)| MatrixCell {
+                    text: txt.into(),
+                    min_w: col_widths[c],
+                })
+                .collect();
+            MatrixRow {
+                cells: ModelRc::new(VecModel::from(cells)),
             }
         })
         .collect();
@@ -1277,9 +1464,58 @@ fn parse_math_line_parts(line_expr: &str) -> Vec<MathPart> {
     parts
 }
 
+/// Déplie `\begin{aligned}...\end{aligned}` ou `\begin{align*}...\end{align*}` en lignes séparées.
+fn unfold_aligned_envs(input: &str) -> String {
+    let mut s = input.to_string();
+    for (open, close) in [
+        (r"\begin{aligned}", r"\end{aligned}"),
+        (r"\begin{align*}", r"\end{align*}"),
+        (r"\begin{align}", r"\end{align}"),
+    ] {
+        while let Some(start) = s.find(open) {
+            let after_open = start + open.len();
+            let Some(rel_end) = s[after_open..].find(close) else {
+                break;
+            };
+            let body = &s[after_open..after_open + rel_end];
+            let unfolded: String = body
+                .split(r"\\")
+                .map(|row| row.replace('&', " ").trim().to_string())
+                .filter(|r| !r.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            s = format!("{}\n{}\n{}", &s[..start], unfolded, &s[after_open + rel_end + close.len()..]);
+        }
+    }
+    s
+}
+
+fn split_long_matrix_chain(segment: &str) -> Vec<String> {
+    if segment.len() <= 85 || !segment.contains(r"\begin{") {
+        return vec![segment.to_string()];
+    }
+    let has_arrow = segment.contains(r"\Rightarrow")
+        || segment.contains(r"\implies")
+        || segment.contains(r"\Leftrightarrow");
+    if !has_arrow {
+        return vec![segment.to_string()];
+    }
+    let with_breaks = segment
+        .replace(r"\Rightarrow", "\n⇒ ")
+        .replace(r"\implies", "\n⇒ ")
+        .replace(r"\Leftrightarrow", "\n⇔ ");
+    with_breaks
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn parse_display_math_lines(raw_expr: &str) -> Vec<MathLine> {
-    // 1. Déplier \substack{...} puis découper sur \xrightarrow / \xleftarrow en lignes séparées
-    let mut expr = replace_balanced_cmd(raw_expr.trim(), r"\substack", |inner| {
+    // 1. Déplier \substack{...} et \begin{aligned}...\end{aligned}, puis découper sur \xrightarrow / \xleftarrow
+    let mut expr = unfold_aligned_envs(raw_expr.trim());
+    expr = replace_balanced_cmd(&expr, r"\substack", |inner| {
         inner
             .split(r"\\")
             .map(str::trim)
@@ -1294,31 +1530,57 @@ fn parse_display_math_lines(raw_expr: &str) -> Vec<MathLine> {
         format!("\n§ARROW§◀──( {} )──§END§\n", prettify_latex(inner))
     });
 
-    let mut lines = Vec::new();
-    for segment in expr.split('\n') {
-        let trimmed = segment.trim();
+    // Garder ensemble les lignes faisant partie d'un même \begin{matrix/array/cases}...\end{...}
+    let mut grouped_segments: Vec<String> = Vec::new();
+    let mut in_env_depth = 0usize;
+    let mut env_buf = Vec::new();
+    for raw_line in expr.split('\n') {
+        let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(arrow_inner) = trimmed
-            .strip_prefix("§ARROW§")
-            .and_then(|s| s.strip_suffix("§END§"))
-        {
-            lines.push(MathLine {
-                parts: ModelRc::new(VecModel::from(vec![MathPart {
-                    is_matrix: false,
-                    text: arrow_inner.into(),
-                    delim: "".into(),
-                    split_col: 0,
-                    rows: ModelRc::default(),
-                }])),
-            });
+        if trimmed.contains(r"\begin{") {
+            in_env_depth += trimmed.matches(r"\begin{").count();
+        }
+        if in_env_depth > 0 {
+            env_buf.push(trimmed.to_string());
+            let closes = trimmed.matches(r"\end{").count();
+            in_env_depth = in_env_depth.saturating_sub(closes);
+            if in_env_depth == 0 {
+                grouped_segments.push(env_buf.join(" "));
+                env_buf.clear();
+            }
         } else {
-            let parts = parse_math_line_parts(trimmed);
-            if !parts.is_empty() {
+            grouped_segments.push(trimmed.to_string());
+        }
+    }
+    if !env_buf.is_empty() {
+        grouped_segments.push(env_buf.join(" "));
+    }
+
+    let mut lines = Vec::new();
+    for seg in grouped_segments {
+        for trimmed in split_long_matrix_chain(&seg) {
+            if let Some(arrow_inner) = trimmed
+                .strip_prefix("§ARROW§")
+                .and_then(|s| s.strip_suffix("§END§"))
+            {
                 lines.push(MathLine {
-                    parts: ModelRc::new(VecModel::from(parts)),
+                    parts: ModelRc::new(VecModel::from(vec![MathPart {
+                        is_matrix: false,
+                        text: arrow_inner.into(),
+                        delim: "".into(),
+                        split_col: 0,
+                        rows: ModelRc::default(),
+                    }])),
                 });
+            } else {
+                let parts = parse_math_line_parts(&trimmed);
+                if !parts.is_empty() {
+                    lines.push(MathLine {
+                        parts: ModelRc::new(VecModel::from(parts)),
+                    });
+                }
             }
         }
     }
@@ -1327,6 +1589,11 @@ fn parse_display_math_lines(raw_expr: &str) -> Vec<MathLine> {
 
 fn format_md_inline(raw: &str) -> String {
     let mut s = raw.to_string();
+    if s.contains("$$") {
+        s = rx_md_display_math()
+            .replace_all(&s, |c: &regex::Captures<'_>| prettify_latex(&c[1]))
+            .into_owned();
+    }
     if s.contains('$') {
         s = rx_md_inline_math()
             .replace_all(&s, |c: &regex::Captures<'_>| prettify_latex(&c[1]))
@@ -1363,6 +1630,40 @@ fn parse_table_row_ui(line: &str) -> Vec<SharedString> {
         .collect()
 }
 
+fn hash_val<T: Hash>(v: &T) -> u64 {
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
+
+fn can_continue_plain_paragraph(line: &str) -> bool {
+    if line.is_empty()
+        || rx_preview_hr().is_match(line)
+        || line.starts_with("```")
+        || line.starts_with("$$")
+        || line.starts_with('|')
+        || line.starts_with('>')
+        || line.starts_with("# ")
+        || line.starts_with("## ")
+        || line.starts_with("### ")
+        || line.starts_with("#### ")
+        || line.starts_with("- ")
+        || line.starts_with("* ")
+        || line.starts_with("**")
+        || rx_preview_chk().is_match(line)
+        || rx_preview_ord_list().is_match(line)
+        || rx_preview_img().is_match(line)
+        || rx_preview_audio().is_match(line)
+    {
+        return false;
+    }
+    let pure_italic = line.starts_with('*')
+        && line.ends_with('*')
+        && !line.starts_with("**")
+        && line.len() > 2;
+    !pure_italic
+}
+
 fn sync_preview(ui: &AppWindow, st: &AppState) {
     sync_preview_inner(ui, st, true);
 }
@@ -1380,13 +1681,18 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
 
     let lines: Vec<&str> = raw.lines().collect();
     let mut blocks: Vec<PreviewBlock> = Vec::new();
+    let mut new_hashes: Vec<u64> = Vec::new();
     let mut outline: Vec<OutlineItem> = Vec::new();
+    let mut outline_hasher = DefaultHasher::new();
     let mut schema_count: i32 = 0;
     let mut code_count: i32 = 0;
     let mut i = 0usize;
 
     while i < lines.len() {
-        let line = lines[i].trim();
+        let raw_line = lines[i];
+        let leading_spaces = raw_line.len() - raw_line.trim_start().len();
+        let indent_level = (leading_spaces / 2).min(4) as i32;
+        let line = raw_line.trim();
         if line.is_empty() {
             i += 1;
             continue;
@@ -1396,6 +1702,7 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
         if hr_re.is_match(line) {
             let mut blk = empty_preview_block();
             blk.kind = "hr".into();
+            new_hashes.push(hash_val(&"hr"));
             blocks.push(blk);
             i += 1;
             continue;
@@ -1415,6 +1722,7 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
             }
             code_count += 1;
             let code_joined = code_lines_raw.join("\n");
+            let sig = hash_val(&("code", dark, &lang, &code_joined));
             let highlighted = highlight_code_cached(st, &code_joined, &lang, dark);
             let slint_lines: Vec<CodeLine> = highlighted
                 .into_iter()
@@ -1437,42 +1745,63 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
             blk.text = code_joined.into();
             blk.lang = lang.into();
             blk.code_lines = ModelRc::new(VecModel::from(slint_lines));
+            new_hashes.push(sig);
             blocks.push(blk);
             continue;
         }
 
-        // Bloc maths $$
-        if line.starts_with("$$") {
-            let mut math_text = line.trim_matches('$').trim().to_string();
-            if !line.ends_with("$$") || line == "$$" {
+        // Bloc maths $$ (gère $$...$$ sur 1 ligne, multiligne et fermeture en fin de ligne ex: \end{aligned}$$)
+        if let Some(after_open) = line.strip_prefix("$$") {
+            let math_text = if let Some(end_pos) = after_open.find("$$") {
+                i += 1;
+                after_open[..end_pos].trim().to_string()
+            } else {
                 let mut mlines = Vec::new();
-                if !math_text.is_empty() {
-                    mlines.push(math_text);
+                let first_trimmed = after_open.trim();
+                if !first_trimmed.is_empty() {
+                    mlines.push(first_trimmed.to_string());
                 }
                 i += 1;
-                while i < lines.len() && !lines[i].trim().starts_with("$$") {
-                    mlines.push(lines[i].trim().to_string());
+                while i < lines.len() {
+                    let l = lines[i].trim();
+                    if let Some(end_pos) = l.find("$$") {
+                        let before = l[..end_pos].trim();
+                        if !before.is_empty() {
+                            mlines.push(before.to_string());
+                        }
+                        i += 1;
+                        break;
+                    }
+                    if !l.is_empty() {
+                        mlines.push(l.to_string());
+                    }
                     i += 1;
                 }
-                math_text = mlines.join("  ");
-            }
-            i += 1;
+                mlines.join("\n")
+            };
+            let sig = hash_val(&("math", &math_text));
             let mut blk = empty_preview_block();
             blk.kind = "math".into();
             let math_lines = parse_display_math_lines(&math_text);
             blk.text = prettify_latex(&math_text).into();
             blk.math_lines = ModelRc::new(VecModel::from(math_lines));
+            new_hashes.push(sig);
             blocks.push(blk);
             continue;
         }
 
         // Tableau Markdown | col | col |
         if line.starts_with('|') && i + 1 < lines.len() && tbl_sep_re.is_match(lines[i + 1].trim()) {
+            let mut tbl_hasher = DefaultHasher::new();
+            "table".hash(&mut tbl_hasher);
+            line.hash(&mut tbl_hasher);
             let header = parse_table_row_ui(line);
             i += 2;
             let mut rows_ui = Vec::new();
             while i < lines.len() && lines[i].trim().starts_with('|') {
-                let mut cells = parse_table_row_ui(lines[i].trim());
+                let row_trimmed = lines[i].trim();
+                row_trimmed.hash(&mut tbl_hasher);
+                let mut cells = parse_table_row_ui(row_trimmed);
                 cells.resize(header.len(), "".into());
                 rows_ui.push(TableRowData {
                     cells: ModelRc::new(VecModel::from(cells)),
@@ -1483,6 +1812,7 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
             blk.kind = "table".into();
             blk.table_header = ModelRc::new(VecModel::from(header));
             blk.table_rows = ModelRc::new(VecModel::from(rows_ui));
+            new_hashes.push(tbl_hasher.finish());
             blocks.push(blk);
             continue;
         }
@@ -1491,10 +1821,12 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
         if let Some(caps) = audio_re.captures(line) {
             let label = caps.get(1).map_or("Mémo vocal", |m| m.as_str()).trim();
             let fname = caps.get(2).map_or("", |m| m.as_str());
+            let final_label = if label.is_empty() { fname } else { label };
             let mut blk = empty_preview_block();
             blk.kind = "audio".into();
             blk.audio_filename = fname.into();
-            blk.audio_label = if label.is_empty() { fname } else { label }.into();
+            blk.audio_label = final_label.into();
+            new_hashes.push(hash_val(&("audio", fname, final_label)));
             blocks.push(blk);
             i += 1;
             continue;
@@ -1505,54 +1837,40 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
             let alt = caps.get(1).map(|m| m.as_str()).unwrap_or("Schéma");
             let filename = caps.get(2).map(|m| m.as_str()).unwrap_or("");
             let img = load_cached_slint_image(st, filename);
+            let sz = img.size();
+            let final_alt = if alt.is_empty() { "Schéma" } else { alt };
             schema_count += 1;
             let mut blk = empty_preview_block();
             blk.kind = "image".into();
             blk.image = img;
             blk.image_filename = filename.into();
-            blk.image_alt = if alt.is_empty() { "Schéma" } else { alt }.into();
+            blk.image_alt = final_alt.into();
+            new_hashes.push(hash_val(&("image", filename, final_alt, sz.width, sz.height)));
             blocks.push(blk);
             i += 1;
             continue;
         }
 
         // Titres #, ##, ###, ####
-        if let Some(t) = line.strip_prefix("#### ") {
-            let clean = format_md_inline(t);
-            outline.push(OutlineItem { level: 3, title: clean.as_str().into() });
+        if let Some((kind_str, level, raw_title)) = line
+            .strip_prefix("#### ")
+            .map(|t| ("h4", 3i32, t))
+            .or_else(|| line.strip_prefix("### ").map(|t| ("h3", 3i32, t)))
+            .or_else(|| line.strip_prefix("## ").map(|t| ("h2", 2i32, t)))
+            .or_else(|| line.strip_prefix("# ").map(|t| ("h1", 1i32, t)))
+        {
+            let clean = format_md_inline(raw_title);
+            level.hash(&mut outline_hasher);
+            clean.hash(&mut outline_hasher);
+            outline.push(OutlineItem {
+                level,
+                title: clean.as_str().into(),
+            });
+            let sig = hash_val(&(kind_str, &clean));
             let mut blk = empty_preview_block();
-            blk.kind = "h4".into();
+            blk.kind = kind_str.into();
             blk.text = clean.into();
-            blocks.push(blk);
-            i += 1;
-            continue;
-        }
-        if let Some(t) = line.strip_prefix("### ") {
-            let clean = format_md_inline(t);
-            outline.push(OutlineItem { level: 3, title: clean.as_str().into() });
-            let mut blk = empty_preview_block();
-            blk.kind = "h3".into();
-            blk.text = clean.into();
-            blocks.push(blk);
-            i += 1;
-            continue;
-        }
-        if let Some(t) = line.strip_prefix("## ") {
-            let clean = format_md_inline(t);
-            outline.push(OutlineItem { level: 2, title: clean.as_str().into() });
-            let mut blk = empty_preview_block();
-            blk.kind = "h2".into();
-            blk.text = clean.into();
-            blocks.push(blk);
-            i += 1;
-            continue;
-        }
-        if let Some(t) = line.strip_prefix("# ") {
-            let clean = format_md_inline(t);
-            outline.push(OutlineItem { level: 1, title: clean.as_str().into() });
-            let mut blk = empty_preview_block();
-            blk.kind = "h1".into();
-            blk.text = clean.into();
+            new_hashes.push(sig);
             blocks.push(blk);
             i += 1;
             continue;
@@ -1564,6 +1882,12 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
             while i < lines.len() && lines[i].trim().starts_with('>') {
                 q_lines.push(lines[i].trim().trim_start_matches('>').trim());
                 i += 1;
+            }
+            while q_lines.first().is_some_and(|l| l.is_empty()) {
+                q_lines.remove(0);
+            }
+            while q_lines.last().is_some_and(|l| l.is_empty()) {
+                q_lines.pop();
             }
             if let Some(first) = q_lines.first() {
                 if let Some(cap) = callout_re.captures(first) {
@@ -1578,18 +1902,29 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
                         "NOTE"
                     };
                     let title = cap.get(2).map_or("", |m| m.as_str()).trim();
+                    let c_title = if title.is_empty() {
+                        norm_type.to_string()
+                    } else {
+                        format_md_inline(title)
+                    };
+                    let c_body = format_md_inline(&q_lines[1..].join("\n"));
+                    let sig = hash_val(&("callout", norm_type, &c_title, &c_body));
                     let mut blk = empty_preview_block();
                     blk.kind = "callout".into();
                     blk.callout_type = norm_type.into();
-                    blk.callout_title = if title.is_empty() { norm_type.to_string() } else { format_md_inline(title) }.into();
-                    blk.text = format_md_inline(&q_lines[1..].join("\n")).into();
+                    blk.callout_title = c_title.into();
+                    blk.text = c_body.into();
+                    new_hashes.push(sig);
                     blocks.push(blk);
                     continue;
                 }
             }
+            let q_body = format_md_inline(&q_lines.join("\n"));
+            let sig = hash_val(&("quote", &q_body));
             let mut blk = empty_preview_block();
             blk.kind = "quote".into();
-            blk.text = format_md_inline(&q_lines.join("\n")).into();
+            blk.text = q_body.into();
+            new_hashes.push(sig);
             blocks.push(blk);
             continue;
         }
@@ -1598,11 +1933,15 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
         if let Some(caps) = chk_re.captures(line) {
             let checked = caps.get(1).map_or(" ", |m| m.as_str()).eq_ignore_ascii_case("x");
             let txt = format_md_inline(caps.get(2).map_or("", |m| m.as_str()));
+            let src_line = i as i32;
+            let sig = hash_val(&("checkbox", checked, src_line, indent_level, &txt));
             let mut blk = empty_preview_block();
             blk.kind = "checkbox".into();
             blk.checked = checked;
-            blk.source_line = i as i32;
+            blk.indent = indent_level;
+            blk.source_line = src_line;
             blk.text = txt.into();
+            new_hashes.push(sig);
             blocks.push(blk);
             i += 1;
             continue;
@@ -1613,11 +1952,14 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
             let num = caps.get(1).map_or("•", |m| m.as_str());
             let body = caps.get(2).map_or("", |m| m.as_str());
             let (lead, tail) = split_bold_lead(body);
+            let sig = hash_val(&("ord_list", indent_level, num, &lead, &tail));
             let mut blk = empty_preview_block();
             blk.kind = "list".into();
+            blk.indent = indent_level;
             blk.lang = num.into();
             blk.bold_prefix = lead.into();
             blk.text = tail.into();
+            new_hashes.push(sig);
             blocks.push(blk);
             i += 1;
             continue;
@@ -1626,32 +1968,57 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
         // Liste à puces - / *
         if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
             let (lead, tail) = split_bold_lead(item);
+            let sig = hash_val(&("list", indent_level, &lead, &tail));
             let mut blk = empty_preview_block();
             blk.kind = "list".into();
+            blk.indent = indent_level;
             blk.bold_prefix = lead.into();
             blk.text = tail.into();
+            new_hashes.push(sig);
             blocks.push(blk);
             i += 1;
             continue;
         }
 
-        // Paragraphe (gère l'italique *...*, le gras en tête **...**, et les formules LaTeX inline)
+        // Paragraphe (italique pur, gras en tête **...**, ou lignes consécutives regroupées)
         let is_pure_italic = line.starts_with('*')
             && line.ends_with('*')
             && !line.starts_with("**")
             && line.len() > 2;
-        let (lead, tail) = if is_pure_italic {
-            (String::new(), format_md_inline(&line[1..line.len() - 1]))
+        if is_pure_italic || line.starts_with("**") {
+            let (lead, tail) = if is_pure_italic {
+                (String::new(), format_md_inline(&line[1..line.len() - 1]))
+            } else {
+                split_bold_lead(line)
+            };
+            let sig = hash_val(&("para_styled", is_pure_italic, &lead, &tail));
+            let mut blk = empty_preview_block();
+            blk.kind = "paragraph".into();
+            blk.italic = is_pure_italic;
+            blk.bold_prefix = lead.into();
+            blk.text = tail.into();
+            new_hashes.push(sig);
+            blocks.push(blk);
+            i += 1;
         } else {
-            split_bold_lead(line)
-        };
-        let mut blk = empty_preview_block();
-        blk.kind = "paragraph".into();
-        blk.italic = is_pure_italic;
-        blk.bold_prefix = lead.into();
-        blk.text = tail.into();
-        blocks.push(blk);
-        i += 1;
+            let mut para_lines = vec![format_md_inline(line)];
+            i += 1;
+            while i < lines.len() {
+                let next_t = lines[i].trim();
+                if !can_continue_plain_paragraph(next_t) {
+                    break;
+                }
+                para_lines.push(format_md_inline(next_t));
+                i += 1;
+            }
+            let joined = para_lines.join("\n");
+            let sig = hash_val(&("para", &joined));
+            let mut blk = empty_preview_block();
+            blk.kind = "paragraph".into();
+            blk.text = joined.into();
+            new_hashes.push(sig);
+            blocks.push(blk);
+        }
     }
 
     let words = raw.split_whitespace().count() as i32;
@@ -1660,8 +2027,59 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
     ui.set_stat_read_minutes(read_mins);
     ui.set_stat_schemas(schema_count);
     ui.set_stat_code_blocks(code_count);
-    ui.set_outline_items(ModelRc::new(VecModel::from(outline)));
-    ui.set_preview_blocks(ModelRc::new(VecModel::from(blocks)));
+
+    let outline_hash = outline_hasher.finish();
+    if *st.last_outline_hash.borrow() != outline_hash {
+        *st.last_outline_hash.borrow_mut() = outline_hash;
+        ui.set_outline_items(ModelRc::new(VecModel::from(outline)));
+    }
+
+    let note_id = st
+        .current_note
+        .as_ref()
+        .map(|n| n.id.as_str())
+        .unwrap_or("");
+    let same_note = *st.preview_note_id.borrow() == note_id
+        && st.preview_model.row_count() == st.preview_hashes.borrow().len();
+
+    if !same_note {
+        st.preview_model.set_vec(blocks);
+        *st.preview_hashes.borrow_mut() = new_hashes;
+        *st.preview_note_id.borrow_mut() = note_id.to_string();
+        ui.set_preview_scroll_y(0.0);
+    } else {
+        let mut old_hashes = st.preview_hashes.borrow_mut();
+        let old_len = old_hashes.len();
+        let new_len = new_hashes.len();
+        let mut p = 0usize;
+        while p < old_len && p < new_len && old_hashes[p] == new_hashes[p] {
+            p += 1;
+        }
+        let mut s = 0usize;
+        while p + s < old_len
+            && p + s < new_len
+            && old_hashes[old_len - 1 - s] == new_hashes[new_len - 1 - s]
+        {
+            s += 1;
+        }
+        if p != old_len || old_len != new_len {
+            let old_mid_len = (old_len - s) - p;
+            let new_mid_len = (new_len - s) - p;
+            let common = old_mid_len.min(new_mid_len);
+            for (offset, blk) in blocks.into_iter().enumerate().skip(p).take(new_mid_len) {
+                let rel = offset - p;
+                if rel < common {
+                    st.preview_model.set_row_data(offset, blk);
+                } else {
+                    st.preview_model.insert(offset, blk);
+                }
+            }
+            for _ in new_mid_len..old_mid_len {
+                st.preview_model.remove(p + new_mid_len);
+            }
+            *old_hashes = new_hashes;
+        }
+    }
 
     // Liens internes [[...]] résolus en mémoire (0 accès disque)
     let out_links: Vec<LinkItem> = extract_wikilinks(&raw)
@@ -1753,6 +2171,10 @@ struct AppState {
     audio_recorder: AudioRecorder,
     image_cache: RefCell<HashMap<String, (SystemTime, SlintImage)>>,
     code_highlight_cache: RefCell<HashMap<(String, String, bool), Vec<Vec<HighlightSpan>>>>,
+    preview_model: Rc<VecModel<PreviewBlock>>,
+    preview_hashes: RefCell<Vec<u64>>,
+    preview_note_id: RefCell<String>,
+    last_outline_hash: RefCell<u64>,
 }
 
 fn resolve_data_dir() -> PathBuf {
@@ -2148,10 +2570,10 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
         })
         .collect();
     ui.set_decks(ModelRc::new(VecModel::from(deck_items)));
-    sync_picker(ui, st);
+    sync_picker(ui, st, true);
 }
 
-fn sync_picker(ui: &AppWindow, st: &AppState) {
+fn sync_picker(ui: &AppWindow, st: &AppState, refresh_schemas: bool) {
     let filter = ui.get_picker_filter().to_string().trim().to_lowercase();
     let mut items = Vec::new();
     for n in &st.notes {
@@ -2170,7 +2592,9 @@ fn sync_picker(ui: &AppWindow, st: &AppState) {
     }
     ui.set_picker_notes(ModelRc::new(VecModel::from(items)));
     ui.set_picker_selected_count(st.selected_note_ids.len() as i32);
-    ui.set_prompt_schemas_count(collect_selected_schema_files(st).len() as i32);
+    if refresh_schemas {
+        ui.set_prompt_schemas_count(collect_selected_schema_files(st).len() as i32);
+    }
     if st.selected_excerpt.is_empty() {
         ui.set_excerpt_label("".into());
     } else {
@@ -2514,7 +2938,11 @@ fn main() -> Result<(), slint::PlatformError> {
     let toast_timer = Rc::new(Timer::default());
     let autosave_timer = Rc::new(Timer::default());
     let preview_timer = Rc::new(Timer::default());
+    let search_timer = Rc::new(Timer::default());
+    let find_timer = Rc::new(Timer::default());
     let pomodoro_timer = Rc::new(Timer::default());
+    let preview_model = Rc::new(VecModel::<PreviewBlock>::default());
+    ui.set_preview_blocks(ModelRc::from(preview_model.clone()));
 
     let collapsed_set: HashSet<String> = settings.collapsed_subjects.iter().cloned().collect();
     let draw_engine = DrawEngine::new(
@@ -2553,6 +2981,10 @@ fn main() -> Result<(), slint::PlatformError> {
         audio_recorder: AudioRecorder::new(),
         image_cache: RefCell::new(HashMap::new()),
         code_highlight_cache: RefCell::new(HashMap::new()),
+        preview_model,
+        preview_hashes: RefCell::new(Vec::new()),
+        preview_note_id: RefCell::new(String::new()),
+        last_outline_hash: RefCell::new(0),
     }));
 
     // Appliquer les réglages persistants
@@ -2917,31 +3349,38 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Recherche FTS5
+    // Recherche FTS5 (debouncée 90 ms)
     {
         let ui_w = ui.as_weak();
         let st_c = state.clone();
+        let s_timer = search_timer.clone();
         ui.on_search_changed(move |q| {
             let Some(u) = ui_w.upgrade() else { return };
-            let trimmed = q.trim();
+            let trimmed = q.trim().to_string();
             if trimmed.is_empty() {
+                s_timer.stop();
                 u.set_search_hits(ModelRc::new(VecModel::from(Vec::<SearchHitItem>::new())));
                 return;
             }
-            let st = st_c.borrow();
-            let hits = st
-                .storage
-                .search_notes(trimmed, 20)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|r| SearchHitItem {
-                    id: r.id.into(),
-                    title: r.title.into(),
-                    subject: r.subject.into(),
-                    snippet: r.snippet.replace("<mark>", "").replace("</mark>", "").into(),
-                })
-                .collect::<Vec<_>>();
-            u.set_search_hits(ModelRc::new(VecModel::from(hits)));
+            let ui_w2 = ui_w.clone();
+            let st_c2 = st_c.clone();
+            s_timer.start(TimerMode::SingleShot, Duration::from_millis(90), move || {
+                let Some(u2) = ui_w2.upgrade() else { return };
+                let st = st_c2.borrow();
+                let hits = st
+                    .storage
+                    .search_notes(&trimmed, 20)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| SearchHitItem {
+                        id: r.id.into(),
+                        title: r.title.into(),
+                        subject: r.subject.into(),
+                        snippet: r.snippet.replace("<mark>", "").replace("</mark>", "").into(),
+                    })
+                    .collect::<Vec<_>>();
+                u2.set_search_hits(ModelRc::new(VecModel::from(hits)));
+            });
         });
     }
 
@@ -3462,7 +3901,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     st.selected_note_ids.insert(id);
                 }
             }
-            sync_picker(&u, &st);
+            sync_picker(&u, &st, true);
             update_convert_prompt(&u);
         });
     }
@@ -3479,7 +3918,7 @@ fn main() -> Result<(), slint::PlatformError> {
             u.set_action_summary(false);
             u.set_prompt_tab(0);
             u.set_show_prompt_modal(true);
-            sync_picker(&u, &st);
+            sync_picker(&u, &st, true);
         });
     }
     {
@@ -3487,7 +3926,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let st_c = state.clone();
         ui.on_picker_filter_changed(move |_| {
             if let Some(u) = ui_w.upgrade() {
-                sync_picker(&u, &st_c.borrow());
+                sync_picker(&u, &st_c.borrow(), false);
             }
         });
     }
@@ -3501,7 +3940,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if !st.selected_note_ids.remove(&s) {
                     st.selected_note_ids.insert(s);
                 }
-                sync_picker(&u, &st);
+                sync_picker(&u, &st, true);
             }
         });
     }
@@ -3515,7 +3954,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Some(id) = st.current_note.as_ref().map(|n| n.id.clone()) {
                     st.selected_note_ids.insert(id);
                 }
-                sync_picker(&u, &st);
+                sync_picker(&u, &st, true);
             }
         });
     }
@@ -3526,7 +3965,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(u) = ui_w.upgrade() {
                 let mut st = st_c.borrow_mut();
                 st.selected_note_ids.clear();
-                sync_picker(&u, &st);
+                sync_picker(&u, &st, true);
             }
         });
     }
@@ -3537,7 +3976,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(u) = ui_w.upgrade() {
                 let mut st = st_c.borrow_mut();
                 st.selected_excerpt.clear();
-                sync_picker(&u, &st);
+                sync_picker(&u, &st, true);
             }
         });
     }
@@ -3992,7 +4431,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 if eng.selecting {
                     if let Some(ref snap) = eng.snapshot {
-                        eng.canvas = snap.clone();
+                        eng.canvas.as_mut().copy_from_slice(snap.as_raw());
                         draw_dashed_rect(
                             &mut eng.canvas,
                             eng.start_x.min(x),
@@ -4010,17 +4449,23 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             if eng.tool == "eraser" {
+                if x == eng.last_x && y == eng.last_y {
+                    return;
+                }
                 let w = (eng.width * 3).max(10);
                 erase_thick_line(&mut eng.canvas, eng.last_x, eng.last_y, x, y, w, eng.grid);
                 eng.last_x = x;
                 eng.last_y = y;
             } else if eng.tool == "pen" {
+                if x == eng.last_x && y == eng.last_y {
+                    return;
+                }
                 draw_thick_line(&mut eng.canvas, eng.last_x, eng.last_y, x, y, eng.width, eng.color);
                 eng.active_stroke.push((x, y));
                 eng.last_x = x;
                 eng.last_y = y;
             } else if let Some(ref snap) = eng.snapshot {
-                eng.canvas = snap.clone();
+                eng.canvas.as_mut().copy_from_slice(snap.as_raw());
                 match eng.tool.as_str() {
                     "line" => draw_thick_line(&mut eng.canvas, eng.start_x, eng.start_y, x, y, eng.width, eng.color),
                     "arrow" => draw_arrow(&mut eng.canvas, eng.start_x, eng.start_y, x, y, eng.width, eng.color),
@@ -4469,26 +4914,38 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_w = ui.as_weak();
         let st_c = state.clone();
+        let f_timer = find_timer.clone();
         ui.on_find_query_changed(move |q| {
             let Some(u) = ui_w.upgrade() else { return };
-            let mut st = st_c.borrow_mut();
             let query = q.to_string();
-            let content = u.get_note_content().to_string();
-            st.find_matches.clear();
-            st.find_current = 0;
-            if !query.is_empty() {
-                let low_c = content.to_lowercase();
-                let low_q = query.to_lowercase();
-                let mut start = 0usize;
-                while let Some(pos) = low_c[start..].find(&low_q) {
-                    let abs = start + pos;
-                    st.find_matches.push((abs, abs + low_q.len()));
-                    start = abs + low_q.len().max(1);
-                }
+            if query.is_empty() {
+                f_timer.stop();
+                let mut st = st_c.borrow_mut();
+                st.find_matches.clear();
+                st.find_current = 0;
+                u.set_find_status("0 / 0".into());
+                return;
             }
-            let total = st.find_matches.len();
-            let cur = if total == 0 { 0 } else { 1 };
-            u.set_find_status(format!("{cur} / {total}").into());
+            let ui_w2 = ui_w.clone();
+            let st_c2 = st_c.clone();
+            f_timer.start(TimerMode::SingleShot, Duration::from_millis(90), move || {
+                let Some(u2) = ui_w2.upgrade() else { return };
+                let mut st = st_c2.borrow_mut();
+                let content = u2.get_note_content().to_string();
+                st.find_matches.clear();
+                st.find_current = 0;
+                if let Ok(re) = RegexBuilder::new(&regex::escape(&query))
+                    .case_insensitive(true)
+                    .build()
+                {
+                    for m in re.find_iter(&content) {
+                        st.find_matches.push((m.start(), m.end()));
+                    }
+                }
+                let total = st.find_matches.len();
+                let cur = if total == 0 { 0 } else { 1 };
+                u2.set_find_status(format!("{cur} / {total}").into());
+            });
         });
     }
     {
@@ -4531,15 +4988,23 @@ fn main() -> Result<(), slint::PlatformError> {
             if q.is_empty() {
                 return;
             }
-            let mut content = u.get_note_content().to_string();
-            if let Some(pos) = content.to_lowercase().find(&q.to_lowercase()) {
-                content.replace_range(pos..pos + q.len(), &rep);
-                u.set_note_content(content.into());
-                let mut st = st_c.borrow_mut();
-                sync_preview(&u, &st);
-                save_current_note(&u, &mut st);
-                u.invoke_find_query_changed(q.into());
-                show_toast(&u, &tt, "Occurrence remplacée.");
+            let content = u.get_note_content().to_string();
+            if let Ok(re) = RegexBuilder::new(&regex::escape(&q))
+                .case_insensitive(true)
+                .build()
+            {
+                if let Some(m) = re.find(&content) {
+                    let mut updated = String::with_capacity(content.len() + rep.len());
+                    updated.push_str(&content[..m.start()]);
+                    updated.push_str(&rep);
+                    updated.push_str(&content[m.end()..]);
+                    u.set_note_content(updated.into());
+                    let mut st = st_c.borrow_mut();
+                    sync_preview(&u, &st);
+                    save_current_note(&u, &mut st);
+                    u.invoke_find_query_changed(q.into());
+                    show_toast(&u, &tt, "Occurrence remplacée.");
+                }
             }
         });
     }

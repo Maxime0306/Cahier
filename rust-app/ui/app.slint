@@ -1,7 +1,7 @@
 import { ScrollView, LineEdit, TextEdit, CheckBox, ComboBox, Slider, Palette } from "std-widgets.slint";
 import { ApplePalette, ThemeHelper, AppleBtn, AppleIconBtn, AppleSegment, FolderIcon, NoteKindIcon, SearchIcon } from "theme.slint";
 import {
-    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData, MathPart, MathLine,
+    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData, MatrixCell, MatrixRow, MathPart, MathLine,
     PreviewBlock, LinkItem, OutlineItem, CommandItem,
     RecentNoteCard, PickerNoteItem, GrammarSuggestionItem,
     SymbolItem, DeckSummaryItem, SearchHitItem, TrashEntry, SubjectStatItem
@@ -11,7 +11,7 @@ import { CommandPaletteOverlay } from "overlays.slint";
 
 export {
     Palette,
-    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData, MathPart, MathLine,
+    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData, MatrixCell, MatrixRow, MathPart, MathLine,
     PreviewBlock, LinkItem, OutlineItem, CommandItem,
     RecentNoteCard, PickerNoteItem, GrammarSuggestionItem,
     SymbolItem, DeckSummaryItem, SearchHitItem, TrashEntry, SubjectStatItem
@@ -125,6 +125,7 @@ export component AppWindow inherits Window {
     in-out property <bool> show_more_menu: false;
     in-out property <int> view_mode: 1; // 0: Écrire, 1: Split, 2: Lire
     in property <[PreviewBlock]> preview_blocks: [];
+    in-out property <length> preview_scroll_y: 0px;
 
     callback view_mode_changed(int);
     callback edit_schema_requested(string, string);
@@ -1542,10 +1543,11 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            // Aperçu natif (card 14px, padding 24px)
+                            // Aperçu natif (card 14px, padding 24px, contraint anti-débordement)
                             if root.view_mode != 0 : Rectangle {
                                 horizontal-stretch: 1;
                                 vertical-stretch: 1;
+                                min-width: 0px;
                                 border-radius: 14px;
                                 background: root.t.surface;
                                 border-width: 1px;
@@ -1555,6 +1557,7 @@ export component AppWindow inherits Window {
                                 sv-prev := ScrollView {
                                     width: 100%;
                                     height: 100%;
+                                    content-y <=> root.preview_scroll_y;
 
                                     HorizontalLayout {
                                         width: sv-prev.visible-width;
@@ -1573,6 +1576,7 @@ export component AppWindow inherits Window {
                                             }
 
                                             for blk in root.preview_blocks : VerticalLayout {
+                                                min-width: 0px;
                                                 spacing: 4px;
 
                                                 if blk.kind == "h1" : Text { text: blk.text; font-size: 22px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
@@ -1595,7 +1599,8 @@ export component AppWindow inherits Window {
                                                 }
 
                                                 if blk.kind == "paragraph" : VerticalLayout {
-                                                    spacing: 2px;
+                                                    min-width: 0px;
+                                                    spacing: 3px;
                                                     if blk.bold_prefix != "" : Text { text: blk.bold_prefix; font-size: root.editor_font_size * 1px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
                                                     if blk.text != "" : Text {
                                                         text: blk.text;
@@ -1607,12 +1612,14 @@ export component AppWindow inherits Window {
                                                 }
 
                                                 if blk.kind == "list" : HorizontalLayout {
-                                                    padding-left: 12px;
+                                                    min-width: 0px;
+                                                    padding-left: (12 + blk.indent * 16) * 1px;
                                                     spacing: 8px;
                                                     alignment: start;
-                                                    Text { text: blk.lang != "" ? blk.lang : "•"; font-size: 14px; font-weight: 700; color: root.t.accent; }
+                                                    Text { min-width: 18px; text: blk.lang != "" ? blk.lang : "•"; font-size: 14px; font-weight: 700; color: root.t.accent; }
                                                     VerticalLayout {
                                                         horizontal-stretch: 1;
+                                                        min-width: 0px;
                                                         spacing: 2px;
                                                         if blk.bold_prefix != "" : Text { text: blk.bold_prefix; font-size: root.editor_font_size * 1px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
                                                         if blk.text != "" : Text { text: blk.text; font-size: root.editor_font_size * 1px; color: root.t.text; wrap: word-wrap; }
@@ -1620,6 +1627,7 @@ export component AppWindow inherits Window {
                                                 }
 
                                                 if blk.kind == "checkbox" : Rectangle {
+                                                    min-width: 0px;
                                                     border-radius: 8px;
                                                     background: chk-ta.has-hover ? root.t.hover : transparent;
                                                     chk-ta := TouchArea {
@@ -1648,6 +1656,7 @@ export component AppWindow inherits Window {
                                                         }
                                                         Text {
                                                             horizontal-stretch: 1;
+                                                            min-width: 0px;
                                                             text: blk.text;
                                                             font-size: root.editor_font_size * 1px;
                                                             color: blk.checked ? root.t.text_muted : root.t.text;
@@ -1657,14 +1666,17 @@ export component AppWindow inherits Window {
                                                 }
 
                                                 if blk.kind == "quote" : Rectangle {
+                                                    min-width: 0px;
                                                     border-radius: 10px;
                                                     background: root.t.bg;
                                                     border-width: 1px;
                                                     border-color: root.t.border;
+                                                    clip: true;
                                                     HorizontalLayout {
                                                         Rectangle { width: 3px; background: root.t.accent; }
                                                         VerticalLayout {
                                                             horizontal-stretch: 1;
+                                                            min-width: 0px;
                                                             padding: 12px;
                                                             Text { text: blk.text; font-size: 13.5px; color: root.t.text_secondary; wrap: word-wrap; }
                                                         }
@@ -1672,10 +1684,12 @@ export component AppWindow inherits Window {
                                                 }
 
                                                 if blk.kind == "callout" : Rectangle {
+                                                    min-width: 0px;
                                                     border-radius: 10px;
                                                     background: blk.callout_type == "ATTENTION" ? root.t.danger_soft : root.t.accent_soft;
                                                     border-width: 1px;
                                                     border-color: blk.callout_type == "ATTENTION" ? root.t.danger : root.t.accent;
+                                                    clip: true;
                                                     HorizontalLayout {
                                                         Rectangle {
                                                             width: 4px;
@@ -1683,6 +1697,7 @@ export component AppWindow inherits Window {
                                                         }
                                                         VerticalLayout {
                                                             horizontal-stretch: 1;
+                                                            min-width: 0px;
                                                             padding: 12px;
                                                             spacing: 4px;
                                                             Text {
@@ -1703,54 +1718,75 @@ export component AppWindow inherits Window {
                                                 }
 
                                                 if blk.kind == "code" : Rectangle {
-                                                    border-radius: 10px;
-                                                    background: root.t.bg;
-                                                    border-width: 1px;
-                                                    border-color: root.t.border;
-                                                    VerticalLayout {
-                                                        padding: 12px;
-                                                        spacing: 3px;
-                                                        if blk.lang != "" : Text { text: blk.lang; font-size: 11px; font-weight: 600; color: root.t.accent; }
-                                                        for cline in blk.code_lines : HorizontalLayout {
-                                                            alignment: start;
-                                                            for tok in cline.tokens : Text {
-                                                                text: tok.text;
-                                                                font-size: 12.5px;
-                                                                color: tok.color;
-                                                            }
-                                                        }
-                                                    }
-                                                }
-
-                                                if blk.kind == "table" : Rectangle {
+                                                    min-width: 0px;
                                                     border-radius: 10px;
                                                     background: root.t.bg;
                                                     border-width: 1px;
                                                     border-color: root.t.border;
                                                     clip: true;
                                                     VerticalLayout {
+                                                        padding: 12px;
+                                                        spacing: 3px;
+                                                        if blk.lang != "" : Text { text: blk.lang; font-size: 11px; font-weight: 600; color: root.t.accent; }
+                                                        for cline in blk.code_lines : HorizontalLayout {
+                                                            min-width: 0px;
+                                                            alignment: start;
+                                                            for tok in cline.tokens : Text {
+                                                                horizontal-stretch: cline.tokens.length == 1 ? 1 : 0;
+                                                                text: tok.text;
+                                                                font-family: "monospace";
+                                                                font-size: 12.5px;
+                                                                color: tok.color;
+                                                                wrap: cline.tokens.length == 1 ? word-wrap : no-wrap;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                if blk.kind == "table" : Rectangle {
+                                                    min-width: 0px;
+                                                    border-radius: 10px;
+                                                    background: root.t.bg;
+                                                    border-width: 1px;
+                                                    border-color: root.t.border;
+                                                    clip: true;
+                                                    VerticalLayout {
+                                                        spacing: 0px;
                                                         Rectangle {
                                                             background: root.t.hover;
                                                             HorizontalLayout {
-                                                                for cell in blk.table_header : Rectangle {
+                                                                spacing: 0px;
+                                                                for cell[cidx] in blk.table_header : HorizontalLayout {
                                                                     horizontal-stretch: 1;
-                                                                    border-width: 1px;
-                                                                    border-color: root.t.border;
+                                                                    min-width: 0px;
+                                                                    if cidx > 0 : Rectangle { width: 1px; background: root.t.border; }
                                                                     HorizontalLayout {
+                                                                        horizontal-stretch: 1;
+                                                                        min-width: 0px;
                                                                         padding: 8px;
-                                                                        Text { text: cell; font-size: 12.5px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
+                                                                        Text { horizontal-stretch: 1; text: cell; font-size: 12.5px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
                                                                     }
                                                                 }
                                                             }
                                                         }
-                                                        for trow in blk.table_rows : HorizontalLayout {
-                                                            for cell in trow.cells : Rectangle {
-                                                                horizontal-stretch: 1;
-                                                                border-width: 1px;
-                                                                border-color: root.t.border;
+                                                        for trow[ridx] in blk.table_rows : VerticalLayout {
+                                                            spacing: 0px;
+                                                            Rectangle { height: 1px; background: root.t.border; }
+                                                            Rectangle {
+                                                                background: Math.mod(ridx, 2) == 1 ? root.t.surface : root.t.bg;
                                                                 HorizontalLayout {
-                                                                    padding: 8px;
-                                                                    Text { text: cell; font-size: 12.5px; color: root.t.text; wrap: word-wrap; }
+                                                                    spacing: 0px;
+                                                                    for cell[cidx] in trow.cells : HorizontalLayout {
+                                                                        horizontal-stretch: 1;
+                                                                        min-width: 0px;
+                                                                        if cidx > 0 : Rectangle { width: 1px; background: root.t.border; }
+                                                                        HorizontalLayout {
+                                                                            horizontal-stretch: 1;
+                                                                            min-width: 0px;
+                                                                            padding: 8px;
+                                                                            Text { horizontal-stretch: 1; text: cell; font-size: 12.5px; color: root.t.text; wrap: word-wrap; }
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -1758,13 +1794,15 @@ export component AppWindow inherits Window {
                                                 }
 
                                                 if blk.kind == "math" : Rectangle {
+                                                    min-width: 0px;
                                                     border-radius: 10px;
                                                     background: root.t.bg;
                                                     border-width: 1px;
                                                     border-color: root.t.border;
+                                                    clip: true;
                                                     VerticalLayout {
                                                         padding: 14px;
-                                                        spacing: 10px;
+                                                        spacing: 8px;
                                                         alignment: center;
 
                                                         if blk.math_lines.length == 0 : Text {
@@ -1777,17 +1815,22 @@ export component AppWindow inherits Window {
                                                         }
 
                                                         for mline in blk.math_lines : HorizontalLayout {
+                                                            min-width: 0px;
                                                             alignment: center;
                                                             spacing: 6px;
 
                                                             for part in mline.parts : HorizontalLayout {
+                                                                horizontal-stretch: (!part.is_matrix && mline.parts.length == 1) ? 1 : 0;
+                                                                min-width: 0px;
                                                                 alignment: center;
 
                                                                 if !part.is_matrix : Text {
+                                                                    horizontal-stretch: mline.parts.length == 1 ? 1 : 0;
                                                                     text: part.text;
                                                                     font-size: 14px;
                                                                     font-weight: 500;
                                                                     color: root.t.text;
+                                                                    horizontal-alignment: center;
                                                                     vertical-alignment: center;
                                                                     wrap: word-wrap;
                                                                 }
@@ -1796,9 +1839,10 @@ export component AppWindow inherits Window {
                                                                     spacing: 2px;
                                                                     alignment: center;
 
-                                                                    // Délimiteur gauche (parenthèse courbe, crochet, barre ou accolade)
+                                                                    // Délimiteur gauche lié à la hauteur de la grille
                                                                     if part.delim == "(" : Path {
                                                                         width: 9px;
+                                                                        height: mgrid.preferred-height;
                                                                         viewbox-x: 0;
                                                                         viewbox-y: 0;
                                                                         viewbox-width: 10;
@@ -1810,6 +1854,7 @@ export component AppWindow inherits Window {
                                                                     }
                                                                     if part.delim == "[" : Path {
                                                                         width: 8px;
+                                                                        height: mgrid.preferred-height;
                                                                         viewbox-x: 0;
                                                                         viewbox-y: 0;
                                                                         viewbox-width: 10;
@@ -1821,10 +1866,12 @@ export component AppWindow inherits Window {
                                                                     }
                                                                     if part.delim == "|" : Rectangle {
                                                                         width: 2px;
+                                                                        height: mgrid.preferred-height;
                                                                         background: root.t.text;
                                                                     }
                                                                     if part.delim == "{" : Path {
                                                                         width: 10px;
+                                                                        height: mgrid.preferred-height;
                                                                         viewbox-x: 0;
                                                                         viewbox-y: 0;
                                                                         viewbox-width: 12;
@@ -1835,33 +1882,37 @@ export component AppWindow inherits Window {
                                                                         commands: "M 11 2 C 5 2 5 10 5 25 L 5 42 C 5 48 2 50 1 50 C 2 50 5 52 5 58 L 5 75 C 5 90 5 98 11 98";
                                                                     }
 
-                                                                    // Grille 2D des lignes et colonnes de la matrice
-                                                                    VerticalLayout {
+                                                                    // Grille 2D alignée colonne par colonne
+                                                                    mgrid := VerticalLayout {
                                                                         padding-top: 4px;
                                                                         padding-bottom: 4px;
                                                                         padding-left: 4px;
                                                                         padding-right: 4px;
-                                                                        spacing: 6px;
+                                                                        spacing: 0px;
                                                                         alignment: center;
 
                                                                         for mrow in part.rows : HorizontalLayout {
-                                                                            spacing: 12px;
+                                                                            spacing: 10px;
                                                                             alignment: center;
 
                                                                             for cell[cidx] in mrow.cells : HorizontalLayout {
-                                                                                spacing: 10px;
+                                                                                spacing: 8px;
                                                                                 if part.split_col > 0 && cidx == part.split_col : Rectangle {
                                                                                     width: 1px;
                                                                                     background: root.t.text_secondary;
                                                                                 }
-                                                                                Text {
-                                                                                    min-width: 22px;
-                                                                                    text: cell;
-                                                                                    font-size: 13.5px;
-                                                                                    font-weight: 500;
-                                                                                    color: root.t.text;
-                                                                                    horizontal-alignment: center;
-                                                                                    vertical-alignment: center;
+                                                                                VerticalLayout {
+                                                                                    padding-top: 3px;
+                                                                                    padding-bottom: 3px;
+                                                                                    Text {
+                                                                                        min-width: cell.min_w * 1px;
+                                                                                        text: cell.text;
+                                                                                        font-size: 13.5px;
+                                                                                        font-weight: 500;
+                                                                                        color: root.t.text;
+                                                                                        horizontal-alignment: center;
+                                                                                        vertical-alignment: center;
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
@@ -1870,6 +1921,7 @@ export component AppWindow inherits Window {
                                                                     // Délimiteur droit
                                                                     if part.delim == "(" : Path {
                                                                         width: 9px;
+                                                                        height: mgrid.preferred-height;
                                                                         viewbox-x: 0;
                                                                         viewbox-y: 0;
                                                                         viewbox-width: 10;
@@ -1881,6 +1933,7 @@ export component AppWindow inherits Window {
                                                                     }
                                                                     if part.delim == "[" : Path {
                                                                         width: 8px;
+                                                                        height: mgrid.preferred-height;
                                                                         viewbox-x: 0;
                                                                         viewbox-y: 0;
                                                                         viewbox-width: 10;
@@ -1892,6 +1945,7 @@ export component AppWindow inherits Window {
                                                                     }
                                                                     if part.delim == "|" : Rectangle {
                                                                         width: 2px;
+                                                                        height: mgrid.preferred-height;
                                                                         background: root.t.text;
                                                                     }
                                                                 }
@@ -1901,10 +1955,12 @@ export component AppWindow inherits Window {
                                                 }
 
                                                 if blk.kind == "audio" : Rectangle {
+                                                    min-width: 0px;
                                                     border-radius: 10px;
                                                     background: root.t.bg;
                                                     border-width: 1px;
                                                     border-color: root.t.border;
+                                                    clip: true;
                                                     HorizontalLayout {
                                                         padding: 12px;
                                                         alignment: space-between;
@@ -1920,8 +1976,9 @@ export component AppWindow inherits Window {
                                                 }
 
                                                 if blk.kind == "image" : Rectangle {
+                                                    min-width: 0px;
                                                     border-radius: 14px;
-                                                    background: #ffffff;
+                                                    background: root.t.bg;
                                                     border-width: 1px;
                                                     border-color: root.t.border;
                                                     clip: true;
@@ -1932,7 +1989,7 @@ export component AppWindow inherits Window {
 
                                                         HorizontalLayout {
                                                             alignment: space-between;
-                                                            Text { text: blk.image_alt; font-size: 12.5px; font-weight: 600; color: #1d1d1f; vertical-alignment: center; }
+                                                            Text { text: blk.image_alt; font-size: 12.5px; font-weight: 600; color: root.t.text; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
                                                             HorizontalLayout {
                                                                 spacing: 8px;
                                                                 AppleBtn {
@@ -1952,10 +2009,22 @@ export component AppWindow inherits Window {
                                                             }
                                                         }
 
-                                                        Image {
-                                                            height: 240px;
-                                                            source: blk.image;
-                                                            image-fit: contain;
+                                                        Rectangle {
+                                                            border-radius: 10px;
+                                                            background: #ffffff;
+                                                            border-width: 1px;
+                                                            border-color: root.t.border;
+                                                            clip: true;
+                                                            if blk.image.width > 0 : Image {
+                                                                height: 240px;
+                                                                source: blk.image;
+                                                                image-fit: contain;
+                                                            }
+                                                            if blk.image.width <= 0 : HorizontalLayout {
+                                                                padding: 20px;
+                                                                alignment: center;
+                                                                Text { text: "Image introuvable"; font-size: 12.5px; color: #6e6e73; }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1963,6 +2032,7 @@ export component AppWindow inherits Window {
 
                                             // Tags cliquables + Liens [[...]] & Rétroliens en pied de note
                                             if root.current_note_tags_list.length > 0 : HorizontalLayout {
+                                                min-width: 0px;
                                                 padding-top: 8px;
                                                 spacing: 6px;
                                                 alignment: start;
@@ -1977,10 +2047,12 @@ export component AppWindow inherits Window {
                                             }
 
                                             if root.outgoing_links.length > 0 || root.backlinks.length > 0 : Rectangle {
+                                                min-width: 0px;
                                                 border-radius: 10px;
                                                 background: root.t.bg;
                                                 border-width: 1px;
                                                 border-color: root.t.border;
+                                                clip: true;
                                                 VerticalLayout {
                                                     padding: 12px;
                                                     spacing: 8px;
@@ -1988,6 +2060,7 @@ export component AppWindow inherits Window {
                                                         spacing: 4px;
                                                         Text { text: "LIENS CITÉS [[...]]"; font-size: 10.5px; font-weight: 600; color: root.t.text_secondary; }
                                                         HorizontalLayout {
+                                                            min-width: 0px;
                                                             spacing: 6px;
                                                             alignment: start;
                                                             for lk in root.outgoing_links : AppleBtn {
@@ -2003,6 +2076,7 @@ export component AppWindow inherits Window {
                                                         spacing: 4px;
                                                         Text { text: "RÉTROLIENS (PAGES QUI CITENT CE COURS)"; font-size: 10.5px; font-weight: 600; color: root.t.text_secondary; }
                                                         HorizontalLayout {
+                                                            min-width: 0px;
                                                             spacing: 6px;
                                                             alignment: start;
                                                             for bl in root.backlinks : AppleBtn {

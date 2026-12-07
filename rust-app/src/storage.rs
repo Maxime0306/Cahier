@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, UNIX_EPOCH};
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, SecondsFormat, Utc};
 use regex::Regex;
@@ -324,6 +325,32 @@ fn file_mtime_iso(path: &Path) -> String {
         .unwrap_or_else(|_| now_iso())
 }
 
+fn file_fingerprint(path: &Path) -> (i64, i64) {
+    let Ok(meta) = fs::metadata(path) else {
+        return (0, 0);
+    };
+    let size = meta.len() as i64;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+    (mtime_ns, size)
+}
+
+fn note_id_from_path(notes_dir: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(notes_dir).ok()?;
+    let subject_folder = rel
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Général");
+    let stem = path.file_stem().and_then(|s| s.to_str())?;
+    Some(format!("{subject_folder}/{stem}"))
+}
+
 fn is_single_normal_component(segment: &str) -> bool {
     if segment.is_empty()
         || segment == "."
@@ -368,17 +395,27 @@ fn collect_nested_md_files(dir: &Path, notes_root: &Path, out: &mut Vec<PathBuf>
 }
 
 /// Gestionnaire de persistance locale (Markdown + SQLite FTS5 + Assets PNG + settings.json).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Storage {
     pub data_dir: PathBuf,
     pub notes_dir: PathBuf,
     pub assets_dir: PathBuf,
     pub settings_path: PathBuf,
     pub db_path: PathBuf,
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl fmt::Debug for Storage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Storage")
+            .field("data_dir", &self.data_dir)
+            .field("db_path", &self.db_path)
+            .finish()
+    }
 }
 
 impl Storage {
-    /// Initialise le stockage sur `data_dir`, crée les sous-dossiers, initialise SQLite et réindexe.
+    /// Initialise le stockage sur `data_dir`, crée les sous-dossiers, initialise SQLite et synchronise l'index.
     pub fn new(data_dir: PathBuf) -> Result<Self, String> {
         let notes_dir = data_dir.join("notes");
         let assets_dir = data_dir.join("assets");
@@ -390,33 +427,38 @@ impl Storage {
         fs::create_dir_all(&assets_dir)
             .map_err(|e| format!("Impossible de créer assets_dir : {e}"))?;
 
+        let conn = Connection::open(&db_path)
+            .map_err(|e| format!("Erreur ouverture SQLite {:?} : {e}", db_path))?;
+        conn.busy_timeout(Duration::from_secs(5))
+            .map_err(|e| format!("Erreur configuration busy_timeout SQLite : {e}"))?;
+
         let storage = Self {
             data_dir,
             notes_dir,
             assets_dir,
             settings_path,
             db_path,
+            conn: Arc::new(Mutex::new(conn)),
         };
         storage.init_db()?;
-        storage.reindex_all()?;
+        storage.sync_index_incremental()?;
         Ok(storage)
     }
 
-    fn connect(&self) -> Result<Connection, String> {
-        let conn = Connection::open(&self.db_path)
-            .map_err(|e| format!("Erreur ouverture SQLite {:?} : {e}", self.db_path))?;
-        conn.busy_timeout(Duration::from_secs(5))
-            .map_err(|e| format!("Erreur configuration busy_timeout SQLite : {e}"))?;
-        Ok(conn)
+    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, String> {
+        self.conn
+            .lock()
+            .map_err(|e| format!("Erreur verrou SQLite : {e}"))
     }
 
     fn init_db(&self) -> Result<(), String> {
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -8000;
             CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
                 note_id UNINDEXED,
                 title,
@@ -426,6 +468,11 @@ impl Storage {
                 kind UNINDEXED,
                 updated_at UNINDEXED,
                 tokenize='unicode61 remove_diacritics 2'
+            );
+            CREATE TABLE IF NOT EXISTS notes_sync_state (
+                note_id TEXT PRIMARY KEY,
+                mtime_ns INTEGER NOT NULL,
+                file_size INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS revision_decks (
                 id TEXT PRIMARY KEY,
@@ -567,7 +614,12 @@ impl Storage {
     }
 
     fn index_note(&self, note: &NoteDetail) -> Result<(), String> {
-        let mut conn = self.connect()?;
+        let (mtime_ns, file_size) = self
+            .note_path_from_id(&note.id)
+            .ok()
+            .map(|p| file_fingerprint(&p))
+            .unwrap_or((0, 0));
+        let mut conn = self.lock_conn()?;
         let tx = conn
             .transaction()
             .map_err(|e| format!("Erreur transaction SQLite : {e}"))?;
@@ -587,16 +639,150 @@ impl Storage {
             ],
         )
         .map_err(|e| format!("Erreur insertion index FTS5 : {e}"))?;
+        tx.execute(
+            "INSERT INTO notes_sync_state (note_id, mtime_ns, file_size)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(note_id) DO UPDATE SET
+               mtime_ns = excluded.mtime_ns,
+               file_size = excluded.file_size",
+            params![note.id, mtime_ns, file_size],
+        )
+        .map_err(|e| format!("Erreur mise à jour sync_state : {e}"))?;
         tx.commit()
             .map_err(|e| format!("Erreur validation transaction FTS5 : {e}"))?;
         Ok(())
     }
 
     fn remove_from_index(&self, note_id: &str) -> Result<(), String> {
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![note_id])
             .map_err(|e| format!("Erreur suppression index FTS5 : {e}"))?;
+        conn.execute("DELETE FROM notes_sync_state WHERE note_id = ?1", params![note_id])
+            .map_err(|e| format!("Erreur suppression sync_state : {e}"))?;
         Ok(())
+    }
+
+    /// Synchronise incrémentalement `notes_fts` au démarrage : ne relit que les `.md` nouveaux ou modifiés.
+    pub fn sync_index_incremental(&self) -> Result<usize, String> {
+        let mut files = Vec::new();
+        collect_nested_md_files(&self.notes_dir, &self.notes_dir, &mut files)?;
+
+        let mut disk_entries: Vec<(String, PathBuf, i64, i64)> = Vec::with_capacity(files.len());
+        let mut disk_ids: HashSet<String> = HashSet::with_capacity(files.len());
+        for path in files {
+            if let Some(id) = note_id_from_path(&self.notes_dir, &path) {
+                let (mtime_ns, file_size) = file_fingerprint(&path);
+                disk_ids.insert(id.clone());
+                disk_entries.push((id, path, mtime_ns, file_size));
+            }
+        }
+
+        let mut conn = self.lock_conn()?;
+        let mut synced_map: HashMap<String, (i64, i64)> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT note_id, mtime_ns, file_size FROM notes_sync_state")
+                .map_err(|e| format!("Erreur lecture notes_sync_state : {e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("Erreur requête notes_sync_state : {e}"))?;
+            for row in rows.flatten() {
+                synced_map.insert(row.0, (row.1, row.2));
+            }
+        }
+
+        let mut stale_ids: Vec<String> = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT note_id FROM notes_fts")
+                .map_err(|e| format!("Erreur lecture notes_fts : {e}"))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("Erreur requête notes_fts : {e}"))?;
+            for id in rows.flatten() {
+                if !disk_ids.contains(&id) {
+                    stale_ids.push(id);
+                }
+            }
+        }
+        for id in synced_map.keys() {
+            if !disk_ids.contains(id) && !stale_ids.iter().any(|s| s == id) {
+                stale_ids.push(id.clone());
+            }
+        }
+
+        let to_reindex: Vec<(String, PathBuf, i64, i64)> = disk_entries
+            .iter()
+            .filter(|(id, _, mtime_ns, file_size)| {
+                synced_map.get(id).copied() != Some((*mtime_ns, *file_size))
+            })
+            .cloned()
+            .collect();
+
+        if stale_ids.is_empty() && to_reindex.is_empty() {
+            return Ok(disk_entries.len());
+        }
+
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Erreur transaction SQLite : {e}"))?;
+        {
+            let mut del_fts = tx
+                .prepare("DELETE FROM notes_fts WHERE note_id = ?1")
+                .map_err(|e| format!("Erreur préparation suppression FTS5 : {e}"))?;
+            let mut del_sync = tx
+                .prepare("DELETE FROM notes_sync_state WHERE note_id = ?1")
+                .map_err(|e| format!("Erreur préparation suppression sync_state : {e}"))?;
+
+            for id in &stale_ids {
+                del_fts.execute(params![id]).map_err(|e| e.to_string())?;
+                del_sync.execute(params![id]).map_err(|e| e.to_string())?;
+            }
+
+            let mut ins_fts = tx
+                .prepare(
+                    "INSERT INTO notes_fts (note_id, title, subject, tags, content, kind, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(|e| format!("Erreur préparation insertion FTS5 : {e}"))?;
+            let mut ins_sync = tx
+                .prepare(
+                    "INSERT INTO notes_sync_state (note_id, mtime_ns, file_size)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(note_id) DO UPDATE SET
+                       mtime_ns = excluded.mtime_ns,
+                       file_size = excluded.file_size",
+                )
+                .map_err(|e| format!("Erreur préparation insertion sync_state : {e}"))?;
+
+            for (id, md_file, mtime_ns, file_size) in &to_reindex {
+                let note = self.read_note_from_path(md_file)?;
+                del_fts.execute(params![id]).map_err(|e| e.to_string())?;
+                ins_fts
+                    .execute(params![
+                        note.id,
+                        note.title,
+                        note.subject,
+                        note.tags.join(" "),
+                        note.content,
+                        note.kind.as_str(),
+                        note.updated_at,
+                    ])
+                    .map_err(|e| format!("Erreur indexation note {} : {e}", note.id))?;
+                ins_sync
+                    .execute(params![note.id, mtime_ns, file_size])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("Erreur commit sync_index_incremental : {e}"))?;
+        Ok(disk_entries.len())
     }
 
     /// Réindexe l'ensemble des fichiers `.md` présents dans `notes/` dans SQLite FTS5.
@@ -604,12 +790,14 @@ impl Storage {
         let mut files = Vec::new();
         collect_nested_md_files(&self.notes_dir, &self.notes_dir, &mut files)?;
 
-        let mut conn = self.connect()?;
+        let mut conn = self.lock_conn()?;
         let tx = conn
             .transaction()
             .map_err(|e| format!("Erreur transaction SQLite : {e}"))?;
         tx.execute("DELETE FROM notes_fts", [])
             .map_err(|e| format!("Erreur vidage notes_fts : {e}"))?;
+        tx.execute("DELETE FROM notes_sync_state", [])
+            .map_err(|e| format!("Erreur vidage notes_sync_state : {e}"))?;
 
         let mut count = 0usize;
         {
@@ -619,8 +807,15 @@ impl Storage {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )
                 .map_err(|e| format!("Erreur préparation insertion FTS5 : {e}"))?;
+            let mut sync_stmt = tx
+                .prepare(
+                    "INSERT INTO notes_sync_state (note_id, mtime_ns, file_size)
+                     VALUES (?1, ?2, ?3)",
+                )
+                .map_err(|e| format!("Erreur préparation insertion sync_state : {e}"))?;
 
             for md_file in files {
+                let (mtime_ns, file_size) = file_fingerprint(&md_file);
                 let note = self.read_note_from_path(&md_file)?;
                 stmt.execute(params![
                     note.id,
@@ -632,6 +827,9 @@ impl Storage {
                     note.updated_at,
                 ])
                 .map_err(|e| format!("Erreur indexation note {} : {e}", note.id))?;
+                sync_stmt
+                    .execute(params![note.id, mtime_ns, file_size])
+                    .map_err(|e| format!("Erreur sync_state note {} : {e}", note.id))?;
                 count += 1;
             }
         }
@@ -894,7 +1092,7 @@ impl Storage {
             return Ok(Vec::new());
         }
         let fts_query = tokens.join(" ");
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
                 "SELECT
@@ -962,7 +1160,7 @@ impl Storage {
         let items_json = serde_json::to_string(items)
             .map_err(|e| format!("Erreur sérialisation items : {e}"))?;
 
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO revision_decks (id, title, subject, deck_type, source_note_ids, items_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -991,7 +1189,7 @@ impl Storage {
 
     /// Liste tous les decks de révision enregistrés, du plus récent au plus ancien.
     pub fn list_decks(&self) -> Result<Vec<RevisionDeck>, String> {
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, title, subject, deck_type, source_note_ids, items_json, created_at
@@ -1039,7 +1237,7 @@ impl Storage {
 
     /// Supprime un deck de révision par son identifiant.
     pub fn delete_deck(&self, deck_id: &str) -> Result<bool, String> {
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         let affected = conn
             .execute("DELETE FROM revision_decks WHERE id = ?1", params![deck_id])
             .map_err(|e| format!("Erreur suppression deck : {e}"))?;
@@ -1093,7 +1291,7 @@ impl Storage {
             .trim()
             .to_lowercase();
 
-        let Ok(conn) = self.connect() else {
+        let Ok(conn) = self.lock_conn() else {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
@@ -1235,7 +1433,7 @@ impl Storage {
         self.remove_from_index(note_id)?;
 
         let deleted_at = now_iso();
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO trash_items (id, item_type, original_id, title, subject, trash_path, deleted_at)
              VALUES (?1, 'note', ?2, ?3, ?4, ?5, ?6)",
@@ -1275,7 +1473,7 @@ impl Storage {
         self.reindex_all()?;
 
         let deleted_at = now_iso();
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO trash_items (id, item_type, original_id, title, subject, trash_path, deleted_at)
              VALUES (?1, 'subject', ?2, ?3, ?4, ?5, ?6)",
@@ -1296,7 +1494,7 @@ impl Storage {
 
     /// Liste tous les éléments actuellement dans la corbeille locale.
     pub fn list_trash(&self) -> Result<Vec<TrashItem>, String> {
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, item_type, original_id, title, subject, trash_path, deleted_at
@@ -1325,9 +1523,9 @@ impl Storage {
 
     /// Restaure une note ou matière depuis la corbeille vers `data/notes/`.
     pub fn restore_trash_item(&self, trash_id: &str) -> Result<Option<String>, String> {
-        let conn = self.connect()?;
-        let item_opt: Option<TrashItem> = conn
-            .query_row(
+        let item_opt: Option<TrashItem> = {
+            let conn = self.lock_conn()?;
+            conn.query_row(
                 "SELECT id, item_type, original_id, title, subject, trash_path, deleted_at
                  FROM trash_items WHERE id = ?1",
                 params![trash_id],
@@ -1343,13 +1541,15 @@ impl Storage {
                     })
                 },
             )
-            .ok();
+            .ok()
+        };
 
         let Some(item) = item_opt else {
             return Ok(None);
         };
         let src = self.trash_dir().join(&item.trash_path);
         if !src.exists() {
+            let conn = self.lock_conn()?;
             conn.execute("DELETE FROM trash_items WHERE id = ?1", params![trash_id])
                 .map_err(|e| e.to_string())?;
             return Ok(None);
@@ -1392,6 +1592,7 @@ impl Storage {
             note.id
         };
 
+        let conn = self.lock_conn()?;
         conn.execute("DELETE FROM trash_items WHERE id = ?1", params![trash_id])
             .map_err(|e| e.to_string())?;
         Ok(Some(restored_id))
@@ -1399,7 +1600,7 @@ impl Storage {
 
     /// Supprime définitivement un élément de la corbeille.
     pub fn purge_trash_item(&self, trash_id: &str) -> Result<bool, String> {
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         let trash_path: Option<String> = conn
             .query_row(
                 "SELECT trash_path FROM trash_items WHERE id = ?1",
@@ -1452,7 +1653,7 @@ impl Storage {
 
     /// Récupère l'état SM-2 d'une carte dans SQLite.
     pub fn get_srs_card(&self, deck_id: &str, card_index: usize) -> Option<SrsCardState> {
-        let conn = self.connect().ok()?;
+        let conn = self.lock_conn().ok()?;
         conn.query_row(
             "SELECT deck_id, card_index, repetitions, interval_days, ease_factor, due_date, last_reviewed, total_reviews, total_correct
              FROM srs_cards WHERE deck_id = ?1 AND card_index = ?2",
@@ -1476,7 +1677,7 @@ impl Storage {
 
     /// Enregistre ou met à jour l'état SM-2 d'une carte.
     pub fn upsert_srs_card(&self, st: &SrsCardState) -> Result<(), String> {
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO srs_cards (deck_id, card_index, repetitions, interval_days, ease_factor, due_date, last_reviewed, total_reviews, total_correct)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -1507,7 +1708,7 @@ impl Storage {
     /// Charge tous les états SM-2 en une seule requête SQLite (évite le N+1).
     pub fn load_all_srs_cards(&self) -> HashMap<(String, usize), SrsCardState> {
         let mut map = HashMap::new();
-        let Ok(conn) = self.connect() else {
+        let Ok(conn) = self.lock_conn() else {
             return map;
         };
         let Ok(mut stmt) = conn.prepare(
@@ -1573,7 +1774,7 @@ impl Storage {
 
     /// Enregistre une session Pomodoro complétée pour une matière.
     pub fn record_study_session(&self, subject: &str, duration_secs: u32) -> Result<(), String> {
-        let conn = self.connect()?;
+        let conn = self.lock_conn()?;
         let id = Uuid::new_v4().simple().to_string();
         let safe_sub = sanitize_segment(subject, "Général");
         conn.execute(
@@ -1592,7 +1793,7 @@ impl Storage {
     ) -> Vec<SubjectProgress> {
         let srs_map = self.load_all_srs_cards();
         let mut focus_by_sub: HashMap<String, u32> = HashMap::new();
-        if let Ok(conn) = self.connect() {
+        if let Ok(conn) = self.lock_conn() {
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT lower(subject), COALESCE(SUM(duration_secs), 0) FROM study_sessions GROUP BY lower(subject)",
             ) {

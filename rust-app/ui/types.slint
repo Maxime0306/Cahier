@@ -30,12 +30,21 @@ export struct TableRowData {
     cells: [string],
 }
 
+export struct MatrixCell {
+    text: string,
+    min_w: int,
+}
+
+export struct MatrixRow {
+    cells: [MatrixCell],
+}
+
 export struct MathPart {
     is_matrix: bool,
     text: string,
     delim: string, // "(" | "[" | "|" | "{"
     split_col: int,
-    rows: [TableRowData],
+    rows: [MatrixRow],
 }
 
 export struct MathLine {
@@ -47,6 +56,7 @@ export struct PreviewBlock {
     text: string,
     bold_prefix: string,
     italic: bool,
+    indent: int,
     lang: string,
     image: image,
     image_filename: string,

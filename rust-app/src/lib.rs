@@ -736,4 +736,49 @@ Voici tes révisions basées sur le cours !
         assert!(synced >= 2);
         assert!(sync_dest.join("notes/Maths/vecteurs.md").is_file());
     }
+
+    #[test]
+    fn test_incremental_sync_and_merged_syntax_spans() {
+        let tmp = TempDir::new().unwrap();
+        let storage = Storage::new(tmp.path().to_path_buf()).unwrap();
+        let note = storage
+            .create_note(&NoteCreate {
+                title: "Complexite".to_string(),
+                subject: "Algo".to_string(),
+                content: "Initial content alpha.".to_string(),
+                tags: vec!["algo".to_string()],
+                kind: NoteKind::Cours,
+            })
+            .unwrap();
+
+        // Deuxième ouverture : même fingerprint, doit détecter 1 note et permettre la recherche
+        drop(storage);
+        let storage2 = Storage::new(tmp.path().to_path_buf()).unwrap();
+        assert_eq!(storage2.sync_index_incremental().unwrap(), 1);
+        assert_eq!(storage2.search_notes("alpha", 10).unwrap().len(), 1);
+
+        // Modification externe directe sur disque (taille différente) : sync_index_incremental met à jour FTS5
+        let note_path = tmp.path().join("notes/Algo/complexite.md");
+        fs::write(
+            &note_path,
+            "---\ntitle: Complexite\nsubject: Algo\nkind: cours\n---\n\nNouveau mot clef omega_unique.\n",
+        )
+        .unwrap();
+        assert_eq!(storage2.sync_index_incremental().unwrap(), 1);
+        assert_eq!(storage2.search_notes("omega_unique", 10).unwrap().len(), 1);
+        assert_eq!(storage2.search_notes("alpha", 10).unwrap().len(), 0);
+        assert_eq!(note.subject, "Algo");
+
+        // Vérifier que les spans consécutifs de même couleur sont bien fusionnés
+        let spans = crate::syntax::highlight_code_lines("x = 123 + 456  # un commentaire long", "python", false);
+        assert_eq!(spans.len(), 1);
+        assert!(!spans[0].is_empty());
+        for pair in spans[0].windows(2) {
+            assert_ne!(
+                (pair[0].r, pair[0].g, pair[0].b),
+                (pair[1].r, pair[1].g, pair[1].b),
+                "Deux spans adjacents ne devraient pas avoir la même couleur"
+            );
+        }
+    }
 }

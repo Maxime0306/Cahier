@@ -75,11 +75,19 @@ pub fn highlight_code_lines(code: &str, lang: &str, dark: bool) -> Vec<Vec<Highl
         let line_with_nl = format!("{raw_line}\n");
         let spans = match highlighter.highlight_line(&line_with_nl, ss) {
             Ok(ranges) => {
-                let mut line_spans = Vec::new();
+                let mut line_spans: Vec<HighlightSpan> = Vec::new();
                 for (style, text) in ranges {
                     let clean = text.trim_end_matches(['\r', '\n']);
                     if clean.is_empty() {
                         continue;
+                    }
+                    if let Some(prev) = line_spans.last_mut() {
+                        if (prev.r, prev.g, prev.b)
+                            == (style.foreground.r, style.foreground.g, style.foreground.b)
+                        {
+                            prev.text.push_str(clean);
+                            continue;
+                        }
                     }
                     line_spans.push(HighlightSpan {
                         text: clean.to_string(),
