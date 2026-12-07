@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
@@ -413,6 +414,9 @@ impl Storage {
         let conn = self.connect()?;
         conn.execute_batch(
             "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
             CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
                 note_id UNINDEXED,
                 title,
@@ -1077,9 +1081,8 @@ impl Storage {
 
     // --- Liens internes [[...]] & Rétroliens ---
 
-    /// Trouve les notes qui citent `note` via `[[Titre]]` ou `[[Matière/slug]]`.
+    /// Trouve les notes qui citent `note` via `[[Titre]]` ou `[[Matière/slug]]` via SQLite FTS5 (sans relire le disque).
     pub fn find_backlinks(&self, note: &NoteDetail) -> Vec<NoteMeta> {
-        let all = self.list_notes(None).unwrap_or_default();
         let target_title = note.title.trim().to_lowercase();
         let target_id = note.id.trim().to_lowercase();
         let target_slug = note
@@ -1090,18 +1093,52 @@ impl Storage {
             .trim()
             .to_lowercase();
 
+        let Ok(conn) = self.connect() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT note_id, title, subject, tags, kind, updated_at, content
+             FROM notes_fts
+             WHERE content LIKE '%[[%' AND note_id != ?1",
+        ) else {
+            return Vec::new();
+        };
+
         let mut refs = Vec::new();
-        for meta in all {
-            if meta.id == note.id {
-                continue;
-            }
-            if let Ok(Some(other)) = self.get_note(&meta.id) {
-                let links = extract_wikilinks(&other.content);
+        if let Ok(rows) = stmt.query_map(params![note.id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        }) {
+            for row in rows.flatten() {
+                let (id, title, subject, tags_str, kind_str, updated_at, content) = row;
+                let links = extract_wikilinks(&content);
                 if links.iter().any(|l| {
                     let low = l.to_lowercase();
-                    low == target_title || low == target_id || (!target_slug.is_empty() && low == target_slug)
+                    low == target_title
+                        || low == target_id
+                        || (!target_slug.is_empty() && low == target_slug)
                 }) {
-                    refs.push(meta);
+                    let tags: Vec<String> = tags_str
+                        .split_whitespace()
+                        .map(|s| s.to_string())
+                        .collect();
+                    refs.push(NoteMeta {
+                        id,
+                        title,
+                        subject,
+                        tags,
+                        kind: NoteKind::from_str_lossy(&kind_str),
+                        created_at: updated_at.clone(),
+                        updated_at,
+                        excerpt: make_excerpt(&content, 160),
+                    });
                 }
             }
         }
@@ -1467,33 +1504,71 @@ impl Storage {
         Ok(())
     }
 
-    /// Compte le nombre de cartes dues aujourd'hui (pour un deck ou tous les decks).
-    pub fn count_due_cards(&self, deck_id: Option<&str>) -> usize {
-        let today = Utc::now().date_naive();
-        let decks = self.list_decks().unwrap_or_default();
-        let mut due = 0usize;
-        for deck in decks {
-            if let Some(target) = deck_id {
-                if deck.id != target {
-                    continue;
-                }
-            }
-            for idx in 0..deck.items.len() {
-                match self.get_srs_card(&deck.id, idx) {
-                    None => due += 1,
-                    Some(st) => {
-                        if let Ok(d) = NaiveDate::parse_from_str(&st.due_date, "%Y-%m-%d") {
-                            if d <= today {
-                                due += 1;
-                            }
-                        } else {
-                            due += 1;
-                        }
-                    }
-                }
+    /// Charge tous les états SM-2 en une seule requête SQLite (évite le N+1).
+    pub fn load_all_srs_cards(&self) -> HashMap<(String, usize), SrsCardState> {
+        let mut map = HashMap::new();
+        let Ok(conn) = self.connect() else {
+            return map;
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT deck_id, card_index, repetitions, interval_days, ease_factor, due_date, last_reviewed, total_reviews, total_correct
+             FROM srs_cards",
+        ) else {
+            return map;
+        };
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok(SrsCardState {
+                deck_id: row.get(0)?,
+                card_index: row.get::<_, i64>(1)? as usize,
+                repetitions: row.get::<_, i64>(2)? as u32,
+                interval_days: row.get::<_, i64>(3)? as u32,
+                ease_factor: row.get(4)?,
+                due_date: row.get(5)?,
+                last_reviewed: row.get(6)?,
+                total_reviews: row.get::<_, i64>(7)? as u32,
+                total_correct: row.get::<_, i64>(8)? as u32,
+            })
+        }) {
+            for st in rows.flatten() {
+                map.insert((st.deck_id.clone(), st.card_index), st);
             }
         }
-        due
+        map
+    }
+
+    /// Compte les cartes dues aujourd'hui pour tous les decks en une seule requête SQLite.
+    pub fn count_due_cards_by_deck(&self, decks: &[RevisionDeck]) -> (usize, HashMap<String, usize>) {
+        let today = Utc::now().date_naive();
+        let srs_map = self.load_all_srs_cards();
+        let mut total = 0usize;
+        let mut per_deck = HashMap::with_capacity(decks.len());
+        for deck in decks {
+            let mut due = 0usize;
+            for idx in 0..deck.items.len() {
+                let is_due = match srs_map.get(&(deck.id.clone(), idx)) {
+                    None => true,
+                    Some(st) => NaiveDate::parse_from_str(&st.due_date, "%Y-%m-%d")
+                        .map(|d| d <= today)
+                        .unwrap_or(true),
+                };
+                if is_due {
+                    due += 1;
+                }
+            }
+            total += due;
+            per_deck.insert(deck.id.clone(), due);
+        }
+        (total, per_deck)
+    }
+
+    /// Compte le nombre de cartes dues aujourd'hui (pour un deck ou tous les decks).
+    pub fn count_due_cards(&self, deck_id: Option<&str>) -> usize {
+        let decks = self.list_decks().unwrap_or_default();
+        let (total, per_deck) = self.count_due_cards_by_deck(&decks);
+        match deck_id {
+            None => total,
+            Some(id) => per_deck.get(id).copied().unwrap_or(0),
+        }
     }
 
     /// Enregistre une session Pomodoro complétée pour une matière.
@@ -1509,27 +1584,33 @@ impl Storage {
         Ok(())
     }
 
-    /// Calcule les statistiques de progression, Focus et préparation aux examens par matière.
-    pub fn get_subject_progress(&self) -> Vec<SubjectProgress> {
-        let subjects = self.list_subjects().unwrap_or_default();
-        let decks = self.list_decks().unwrap_or_default();
-        let conn = self.connect().ok();
+    /// Calcule les statistiques de progression avec sujets et decks déjà chargés (2 requêtes SQLite au total).
+    pub fn compute_subject_progress(
+        &self,
+        subjects: &[SubjectSummary],
+        decks: &[RevisionDeck],
+    ) -> Vec<SubjectProgress> {
+        let srs_map = self.load_all_srs_cards();
+        let mut focus_by_sub: HashMap<String, u32> = HashMap::new();
+        if let Ok(conn) = self.connect() {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT lower(subject), COALESCE(SUM(duration_secs), 0) FROM study_sessions GROUP BY lower(subject)",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                    for (sub_low, secs) in rows.flatten() {
+                        focus_by_sub.insert(sub_low, secs.max(0) as u32);
+                    }
+                }
+            }
+        }
         let today = Utc::now().date_naive();
         let mut out = Vec::with_capacity(subjects.len());
 
         for sub in subjects {
-            let focus_secs: u32 = conn
-                .as_ref()
-                .and_then(|c| {
-                    c.query_row(
-                        "SELECT COALESCE(SUM(duration_secs), 0) FROM study_sessions WHERE lower(subject) = lower(?1)",
-                        params![sub.name],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .ok()
-                })
-                .unwrap_or(0)
-                .max(0) as u32;
+            let focus_secs = focus_by_sub
+                .get(&sub.name.to_lowercase())
+                .copied()
+                .unwrap_or(0);
             let focus_minutes = focus_secs / 60;
 
             let mut total_cards = 0usize;
@@ -1540,7 +1621,7 @@ impl Storage {
             for d in decks.iter().filter(|d| d.subject.eq_ignore_ascii_case(&sub.name)) {
                 total_cards += d.items.len();
                 for idx in 0..d.items.len() {
-                    if let Some(srs) = self.get_srs_card(&d.id, idx) {
+                    if let Some(srs) = srs_map.get(&(d.id.clone(), idx)) {
                         reviews_sum += srs.total_reviews;
                         correct_sum += srs.total_correct;
                         if NaiveDate::parse_from_str(&srs.due_date, "%Y-%m-%d")
@@ -1572,7 +1653,7 @@ impl Storage {
             let readiness_pct = ((mastery_pct * 5 + cards_up_to_date * 3 + focus_score * 2) / 10).min(100);
 
             out.push(SubjectProgress {
-                subject: sub.name,
+                subject: sub.name.clone(),
                 note_count: sub.note_count,
                 focus_minutes,
                 total_cards,
@@ -1582,6 +1663,13 @@ impl Storage {
             });
         }
         out
+    }
+
+    /// Calcule les statistiques de progression, Focus et préparation aux examens par matière.
+    pub fn get_subject_progress(&self) -> Vec<SubjectProgress> {
+        let subjects = self.list_subjects().unwrap_or_default();
+        let decks = self.list_decks().unwrap_or_default();
+        self.compute_subject_progress(&subjects, &decks)
     }
 
     /// Remplace le contenu d'un schéma existant dans `assets/`.

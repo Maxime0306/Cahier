@@ -6,7 +6,8 @@ use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
 
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
 use cahier_core::audio::{play_audio_file, AudioRecorder};
@@ -28,7 +29,7 @@ use cahier_core::srs::{
     sm2_review,
 };
 use cahier_core::storage::{extract_wikilinks, slugify_filename, Storage};
-use cahier_core::syntax::highlight_code_lines;
+use cahier_core::syntax::{highlight_code_lines, HighlightSpan};
 use cahier_core::templates::template_by_index;
 use chrono::Utc;
 use image::{ImageFormat, Rgba, RgbaImage};
@@ -345,14 +346,15 @@ impl DrawEngine {
     }
 
     fn to_slint_image(&self) -> SlintImage {
-        let mut display = self.canvas.clone();
+        let mut buf = SharedPixelBuffer::<slint::Rgba8Pixel>::new(CANVAS_W, CANVAS_H);
         if let Some(ref sel) = self.selection {
-            display = sel.base.clone();
+            let mut display = sel.base.clone();
             blit_alpha(&mut display, &sel.patch, sel.x, sel.y);
             draw_dashed_rect(&mut display, sel.x, sel.y, sel.w as i32, sel.h as i32);
+            buf.make_mut_bytes().copy_from_slice(display.as_raw());
+        } else {
+            buf.make_mut_bytes().copy_from_slice(self.canvas.as_raw());
         }
-        let mut buf = SharedPixelBuffer::<slint::Rgba8Pixel>::new(CANVAS_W, CANVAS_H);
-        buf.make_mut_bytes().copy_from_slice(display.as_raw());
         SlintImage::from_rgba8(buf)
     }
 
@@ -808,285 +810,363 @@ where
     out
 }
 
+macro_rules! cached_regex {
+    ($name:ident, $pat:expr) => {
+        fn $name() -> &'static Regex {
+            static RE: OnceLock<Regex> = OnceLock::new();
+            RE.get_or_init(|| Regex::new($pat).expect("valid static regex"))
+        }
+    };
+}
+
+cached_regex!(rx_latex_matrix, r"(?s)\\begin\{([pbvV]?)matrix\}(.*?)\\end\{[pbvV]?matrix\}");
+cached_regex!(rx_latex_array, r"(?s)\\begin\{array\}\{[^{}]*\}(.*?)\\end\{array\}");
+cached_regex!(rx_latex_cases, r"(?s)\\begin\{(?:cases|aligned|align\*?)\}(.*?)\\end\{(?:cases|aligned|align\*?)\}");
+cached_regex!(rx_latex_text, r"\\(?:text|mathrm|operatorname|mathbf|textbf|mathit)\{([^{}]*)\}");
+cached_regex!(rx_latex_mathbb, r"\\mathbb\{([A-Za-z])\}");
+cached_regex!(rx_latex_mathcal, r"\\mathcal\{([A-Za-z])\}");
+cached_regex!(rx_latex_vec, r"\\vec\{([^{}]+)\}");
+cached_regex!(rx_latex_overline, r"\\overline\{([^{}]+)\}");
+cached_regex!(rx_latex_sqrt, r"\\sqrt\{([^{}]+)\}");
+cached_regex!(rx_latex_frac, r"\\frac\{([^{}]+)\}\{([^{}]+)\}");
+cached_regex!(rx_latex_sup_braced, r"\^\{([^{}]+)\}");
+cached_regex!(rx_latex_sup_single, r"\^([0-9a-zA-Z])");
+cached_regex!(rx_latex_sub_braced, r"_\{([^{}]+)\}");
+cached_regex!(rx_latex_sub_single, r"_([0-9a-z])");
+cached_regex!(rx_latex_sub_cal, r"_([ℬ𝒞ℰℱℒℳ𝒫])");
+cached_regex!(rx_multi_space, r"[ \t]{2,}");
+cached_regex!(
+    rx_math_env,
+    r"(?s)(?:\\left\s*\\?([(\[|{])\s*)?\\begin\{(pmatrix|bmatrix|vmatrix|Vmatrix|matrix|array|cases)\}(?:\{([^{}]*)\})?(.*?)\\end\{(?:pmatrix|bmatrix|vmatrix|Vmatrix|matrix|array|cases)\}(?:\s*\\right\s*\\?([)\]|.}]))?"
+);
+cached_regex!(rx_md_inline_math, r"\$([^$\n]+?)\$");
+cached_regex!(rx_md_bold, r"\*\*(.+?)\*\*");
+cached_regex!(rx_md_italic, r"\*([^*\n]+?)\*");
+cached_regex!(rx_md_code, r"`([^`\n]+?)`");
+cached_regex!(rx_preview_img, r"^!\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp|svg))(?:\?[^)]*)?\)$");
+cached_regex!(rx_preview_audio, r"^\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:wav|ogg|mp3|m4a))(?:\?[^)]*)?\)$");
+cached_regex!(rx_preview_chk, r"^[-*+]\s+\[([ xX])\]\s+(.*)$");
+cached_regex!(rx_preview_ord_list, r"^(\d+\.)\s+(.*)$");
+cached_regex!(rx_preview_hr, r"^(?:-{3,}|\*{3,}|_{3,})$");
+cached_regex!(rx_preview_tbl_sep, r"^\|[\s:\-|]+\|$");
+cached_regex!(rx_preview_callout, r"^\[!([A-Za-zÀ-ÖØ-öø-ÿ_]+)\]\s*(.*)$");
+cached_regex!(rx_schema_asset, r"!\[[^\]]*\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp))(?:\?[^)]*)?\)");
+
+fn load_cached_slint_image(st: &AppState, filename: &str) -> SlintImage {
+    let Some(path) = st.storage.get_asset_path(filename) else {
+        return SlintImage::default();
+    };
+    let mtime = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    {
+        let cache = st.image_cache.borrow();
+        if let Some((cached_mtime, img)) = cache.get(filename) {
+            if *cached_mtime == mtime {
+                return img.clone();
+            }
+        }
+    }
+    let img = load_png_as_slint_image(&path).unwrap_or_default();
+    let mut cache = st.image_cache.borrow_mut();
+    if cache.len() > 64 {
+        cache.clear();
+    }
+    cache.insert(filename.to_string(), (mtime, img.clone()));
+    img
+}
+
+fn highlight_code_cached(
+    st: &AppState,
+    code: &str,
+    lang: &str,
+    dark: bool,
+) -> Vec<Vec<HighlightSpan>> {
+    let key = (code.to_string(), lang.to_string(), dark);
+    if let Some(hit) = st.code_highlight_cache.borrow().get(&key) {
+        return hit.clone();
+    }
+    let res = highlight_code_lines(code, lang, dark);
+    let mut cache = st.code_highlight_cache.borrow_mut();
+    if cache.len() > 128 {
+        cache.clear();
+    }
+    cache.insert(key, res.clone());
+    res
+}
+
 fn prettify_latex(expr: &str) -> String {
     let mut s = expr.trim().to_string();
+    if s.is_empty() {
+        return s;
+    }
 
-    // Déplier \substack{...} avec accolades imbriquées en priorité
-    s = replace_balanced_cmd(&s, r"\substack", |inner| {
-        inner
-            .split(r"\\")
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ; ")
-    });
-
-    // Flèches annotées avec accolades potentiellement imbriquées
-    s = replace_balanced_cmd(&s, r"\xrightarrow", |inner| {
-        format!(" ──({})──▶ ", prettify_latex(inner))
-    });
-    s = replace_balanced_cmd(&s, r"\xleftarrow", |inner| {
-        format!(" ◀──({})── ", prettify_latex(inner))
-    });
-
-    // Matrices inline (lorsqu'utilisées dans un paragraphe $...$)
-    if let Ok(mat_re) = Regex::new(r"(?s)\\begin\{([pbvV]?)matrix\}(.*?)\\end\{[pbvV]?matrix\}") {
-        s = mat_re
-            .replace_all(&s, |caps: &regex::Captures<'_>| {
-                let kind = caps.get(1).map_or("", |m| m.as_str());
-                let body = caps.get(2).map_or("", |m| m.as_str()).trim();
-                let (l, r) = match kind {
-                    "v" => ("|", "|"),
-                    "V" => ("‖", "‖"),
-                    "b" => ("[", "]"),
-                    _ => ("(", ")"),
-                };
-                let rows: Vec<String> = body
+    if s.contains('\\') {
+        if s.contains(r"\substack{") {
+            s = replace_balanced_cmd(&s, r"\substack", |inner| {
+                inner
                     .split(r"\\")
-                    .map(|row| {
-                        row.split('&')
-                            .map(|cell| cell.trim())
-                            .filter(|c| !c.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
-                    .filter(|r| !r.is_empty())
-                    .collect();
-                if rows.len() <= 1 {
-                    format!("{l} {} {r}", rows.join(" ; "))
-                } else {
-                    format!("{l} {} {r}", rows.join("  |  "))
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ; ")
+            });
+        }
+        if s.contains(r"\xrightarrow{") {
+            s = replace_balanced_cmd(&s, r"\xrightarrow", |inner| {
+                format!(" ──({})──▶ ", prettify_latex(inner))
+            });
+        }
+        if s.contains(r"\xleftarrow{") {
+            s = replace_balanced_cmd(&s, r"\xleftarrow", |inner| {
+                format!(" ◀──({})── ", prettify_latex(inner))
+            });
+        }
+
+        if s.contains(r"\begin{") {
+            s = rx_latex_matrix()
+                .replace_all(&s, |caps: &regex::Captures<'_>| {
+                    let kind = caps.get(1).map_or("", |m| m.as_str());
+                    let body = caps.get(2).map_or("", |m| m.as_str()).trim();
+                    let (l, r) = match kind {
+                        "v" => ("|", "|"),
+                        "V" => ("‖", "‖"),
+                        "b" => ("[", "]"),
+                        _ => ("(", ")"),
+                    };
+                    let rows: Vec<String> = body
+                        .split(r"\\")
+                        .map(|row| {
+                            row.split('&')
+                                .map(|cell| cell.trim())
+                                .filter(|c| !c.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .filter(|r| !r.is_empty())
+                        .collect();
+                    if rows.len() <= 1 {
+                        format!("{l} {} {r}", rows.join(" ; "))
+                    } else {
+                        format!("{l} {} {r}", rows.join("  |  "))
+                    }
+                })
+                .into_owned();
+
+            s = rx_latex_array()
+                .replace_all(&s, |caps: &regex::Captures<'_>| {
+                    let body = caps.get(1).map_or("", |m| m.as_str()).trim();
+                    let rows: Vec<String> = body
+                        .split(r"\\")
+                        .map(|row| {
+                            row.split('&')
+                                .map(|cell| cell.trim())
+                                .filter(|c| !c.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .filter(|r| !r.is_empty())
+                        .collect();
+                    format!("{{ {} }}", rows.join("  ;  "))
+                })
+                .into_owned();
+
+            s = rx_latex_cases()
+                .replace_all(&s, |caps: &regex::Captures<'_>| {
+                    let body = caps.get(1).map_or("", |m| m.as_str()).trim();
+                    let rows: Vec<String> = body
+                        .split(r"\\")
+                        .map(|row| {
+                            row.split('&')
+                                .map(|cell| cell.trim())
+                                .filter(|c| !c.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .filter(|r| !r.is_empty())
+                        .collect();
+                    rows.join("\n")
+                })
+                .into_owned();
+        }
+
+        s = rx_latex_text().replace_all(&s, "$1").into_owned();
+
+        if s.contains(r"\mathbb{") {
+            s = rx_latex_mathbb()
+                .replace_all(&s, |c: &regex::Captures<'_>| match c.get(1).map_or("", |m| m.as_str()) {
+                    "R" => "ℝ".to_string(),
+                    "N" => "ℕ".to_string(),
+                    "Z" => "ℤ".to_string(),
+                    "Q" => "ℚ".to_string(),
+                    "C" => "ℂ".to_string(),
+                    "K" => "𝕂".to_string(),
+                    other => other.to_string(),
+                })
+                .into_owned();
+        }
+
+        if s.contains(r"\mathcal{") {
+            s = rx_latex_mathcal()
+                .replace_all(&s, |c: &regex::Captures<'_>| match c.get(1).map_or("", |m| m.as_str()) {
+                    "B" => "ℬ".to_string(),
+                    "C" => "𝒞".to_string(),
+                    "E" => "ℰ".to_string(),
+                    "F" => "ℱ".to_string(),
+                    "L" => "ℒ".to_string(),
+                    "M" => "ℳ".to_string(),
+                    "P" => "𝒫".to_string(),
+                    other => other.to_string(),
+                })
+                .into_owned();
+        }
+
+        if s.contains(r"\vec{") {
+            s = rx_latex_vec().replace_all(&s, "$1⃗").into_owned();
+        }
+        if s.contains(r"\overline{") {
+            s = rx_latex_overline().replace_all(&s, "$1̄").into_owned();
+        }
+        if s.contains(r"\sqrt{") {
+            s = rx_latex_sqrt().replace_all(&s, "√($1)").into_owned();
+        }
+        if s.contains(r"\frac{") {
+            s = rx_latex_frac().replace_all(&s, "($1)/($2)").into_owned();
+        }
+
+        if s.contains('\\') {
+            let replacements: &[(&str, &str)] = &[
+                (r"\Longleftrightarrow", "⇔"),
+                (r"\Leftrightarrow", "⇔"),
+                (r"\leftrightarrow", "↔"),
+                (r"\Longrightarrow", "⇒"),
+                (r"\Rightarrow", "⇒"),
+                (r"\rightarrow", "→"),
+                (r"\leftarrow", "←"),
+                (r"\mapsto", "↦"),
+                (r"\subseteq", "⊆"),
+                (r"\supseteq", "⊇"),
+                (r"\subset", "⊂"),
+                (r"\supset", "⊃"),
+                (r"\emptyset", "∅"),
+                (r"\varnothing", "∅"),
+                (r"\setminus", "∖"),
+                (r"\varepsilon", "ε"),
+                (r"\epsilon", "ε"),
+                (r"\varphi", "φ"),
+                (r"\heartsuit", "♥"),
+                (r"\spadesuit", "♠"),
+                (r"\diamondsuit", "♦"),
+                (r"\clubsuit", "♣"),
+                (r"\forall", "∀"),
+                (r"\exists", "∃"),
+                (r"\nexists", "∄"),
+                (r"\notin", "∉"),
+                (r"\approx", "≈"),
+                (r"\equiv", "≡"),
+                (r"\times", "×"),
+                (r"\cdot", "·"),
+                (r"\infty", "∞"),
+                (r"\partial", "∂"),
+                (r"\nabla", "∇"),
+                (r"\alpha", "α"),
+                (r"\beta", "β"),
+                (r"\gamma", "γ"),
+                (r"\delta", "δ"),
+                (r"\theta", "θ"),
+                (r"\lambda", "λ"),
+                (r"\sigma", "σ"),
+                (r"\omega", "ω"),
+                (r"\Delta", "Δ"),
+                (r"\Sigma", "Σ"),
+                (r"\Omega", "Ω"),
+                (r"\Theta", "Θ"),
+                (r"\Gamma", "Γ"),
+                (r"\Lambda", "Λ"),
+                (r"\cdots", "⋯"),
+                (r"\ldots", "…"),
+                (r"\vdots", "⋮"),
+                (r"\ddots", "⋱"),
+                (r"\dots", "…"),
+                (r"\qquad", "   "),
+                (r"\quad", "  "),
+                (r"\left\{", ""),
+                (r"\right\}", ""),
+                (r"\left.", ""),
+                (r"\right.", ""),
+                (r"\left", ""),
+                (r"\right", ""),
+                (r"\neq", "≠"),
+                (r"\leq", "≤"),
+                (r"\geq", "≥"),
+                (r"\iff", "⇔"),
+                (r"\neg", "¬"),
+                (r"\land", "∧"),
+                (r"\lor", "∨"),
+                (r"\cup", "∪"),
+                (r"\cap", "∩"),
+                (r"\sum", "∑"),
+                (r"\prod", "∏"),
+                (r"\int", "∫"),
+                (r"\det", "det"),
+                (r"\ker", "Ker"),
+                (r"\dim", "dim"),
+                (r"\lim", "lim"),
+                (r"\log", "log"),
+                (r"\ln", "ln"),
+                (r"\sin", "sin"),
+                (r"\cos", "cos"),
+                (r"\tan", "tan"),
+                (r"\pm", "±"),
+                (r"\to", "→"),
+                (r"\in", "∈"),
+                (r"\le", "≤"),
+                (r"\ge", "≥"),
+                (r"\mu", "μ"),
+                (r"\pi", "π"),
+                (r"\rho", "ρ"),
+                (r"\tau", "τ"),
+                (r"\phi", "φ"),
+                (r"\,", " "),
+                (r"\;", " "),
+                (r"\!", ""),
+                (r"\{", "{"),
+                (r"\}", "}"),
+            ];
+            for (pat, rep) in replacements {
+                if s.contains(pat) {
+                    s = s.replace(pat, rep);
                 }
-            })
-            .into_owned();
+            }
+        }
     }
 
-    // Systèmes & tableaux inline \begin{array}{...}...\end{array}
-    if let Ok(arr_re) = Regex::new(r"(?s)\\begin\{array\}\{[^{}]*\}(.*?)\\end\{array\}") {
-        s = arr_re
-            .replace_all(&s, |caps: &regex::Captures<'_>| {
-                let body = caps.get(1).map_or("", |m| m.as_str()).trim();
-                let rows: Vec<String> = body
-                    .split(r"\\")
-                    .map(|row| {
-                        row.split('&')
-                            .map(|cell| cell.trim())
-                            .filter(|c| !c.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
-                    .filter(|r| !r.is_empty())
-                    .collect();
-                format!("{{ {} }}", rows.join("  ;  "))
-            })
-            .into_owned();
-    }
-
-    // \begin{cases}...\end{cases} et \begin{aligned}...\end{aligned}
-    if let Ok(cases_re) = Regex::new(r"(?s)\\begin\{(?:cases|aligned|align\*?)\}(.*?)\\end\{(?:cases|aligned|align\*?)\}") {
-        s = cases_re
-            .replace_all(&s, |caps: &regex::Captures<'_>| {
-                let body = caps.get(1).map_or("", |m| m.as_str()).trim();
-                let rows: Vec<String> = body
-                    .split(r"\\")
-                    .map(|row| {
-                        row.split('&')
-                            .map(|cell| cell.trim())
-                            .filter(|c| !c.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
-                    .filter(|r| !r.is_empty())
-                    .collect();
-                rows.join("\n")
-            })
-            .into_owned();
-    }
-
-    // \text{...}, \mathrm{...}, \operatorname{...}, \mathbf{...}
-    if let Ok(re) = Regex::new(r"\\(?:text|mathrm|operatorname|mathbf|textbf|mathit)\{([^{}]*)\}") {
-        s = re.replace_all(&s, "$1").into_owned();
-    }
-
-    // \mathbb{R}, \mathbb{N}, ...
-    if let Ok(re) = Regex::new(r"\\mathbb\{([A-Za-z])\}") {
-        s = re
-            .replace_all(&s, |c: &regex::Captures<'_>| match c.get(1).map_or("", |m| m.as_str()) {
-                "R" => "ℝ".to_string(),
-                "N" => "ℕ".to_string(),
-                "Z" => "ℤ".to_string(),
-                "Q" => "ℚ".to_string(),
-                "C" => "ℂ".to_string(),
-                "K" => "𝕂".to_string(),
-                other => other.to_string(),
-            })
-            .into_owned();
-    }
-
-    // \mathcal{B}, \mathcal{C}, ...
-    if let Ok(re) = Regex::new(r"\\mathcal\{([A-Za-z])\}") {
-        s = re
-            .replace_all(&s, |c: &regex::Captures<'_>| match c.get(1).map_or("", |m| m.as_str()) {
-                "B" => "ℬ".to_string(),
-                "C" => "𝒞".to_string(),
-                "E" => "ℰ".to_string(),
-                "F" => "ℱ".to_string(),
-                "L" => "ℒ".to_string(),
-                "M" => "ℳ".to_string(),
-                "P" => "𝒫".to_string(),
-                other => other.to_string(),
-            })
-            .into_owned();
-    }
-
-    // \vec{x}, \overline{x}, \hat{x}, \sqrt{x}, \frac{a}{b}
-    if let Ok(re) = Regex::new(r"\\vec\{([^{}]+)\}") {
-        s = re.replace_all(&s, "$1⃗").into_owned();
-    }
-    if let Ok(re) = Regex::new(r"\\overline\{([^{}]+)\}") {
-        s = re.replace_all(&s, "$1̄").into_owned();
-    }
-    if let Ok(re) = Regex::new(r"\\sqrt\{([^{}]+)\}") {
-        s = re.replace_all(&s, "√($1)").into_owned();
-    }
-    if let Ok(re) = Regex::new(r"\\frac\{([^{}]+)\}\{([^{}]+)\}") {
-        s = re.replace_all(&s, "($1)/($2)").into_owned();
-    }
-
-    // Commandes LaTeX -> Unicode (les plus longues d'abord, \left/\right AVANT \le !)
-    let replacements: &[(&str, &str)] = &[
-        (r"\Longleftrightarrow", "⇔"),
-        (r"\Leftrightarrow", "⇔"),
-        (r"\leftrightarrow", "↔"),
-        (r"\Longrightarrow", "⇒"),
-        (r"\Rightarrow", "⇒"),
-        (r"\rightarrow", "→"),
-        (r"\leftarrow", "←"),
-        (r"\mapsto", "↦"),
-        (r"\subseteq", "⊆"),
-        (r"\supseteq", "⊇"),
-        (r"\subset", "⊂"),
-        (r"\supset", "⊃"),
-        (r"\emptyset", "∅"),
-        (r"\varnothing", "∅"),
-        (r"\setminus", "∖"),
-        (r"\varepsilon", "ε"),
-        (r"\epsilon", "ε"),
-        (r"\varphi", "φ"),
-        (r"\heartsuit", "♥"),
-        (r"\spadesuit", "♠"),
-        (r"\diamondsuit", "♦"),
-        (r"\clubsuit", "♣"),
-        (r"\forall", "∀"),
-        (r"\exists", "∃"),
-        (r"\nexists", "∄"),
-        (r"\notin", "∉"),
-        (r"\approx", "≈"),
-        (r"\equiv", "≡"),
-        (r"\times", "×"),
-        (r"\cdot", "·"),
-        (r"\infty", "∞"),
-        (r"\partial", "∂"),
-        (r"\nabla", "∇"),
-        (r"\alpha", "α"),
-        (r"\beta", "β"),
-        (r"\gamma", "γ"),
-        (r"\delta", "δ"),
-        (r"\theta", "θ"),
-        (r"\lambda", "λ"),
-        (r"\sigma", "σ"),
-        (r"\omega", "ω"),
-        (r"\Delta", "Δ"),
-        (r"\Sigma", "Σ"),
-        (r"\Omega", "Ω"),
-        (r"\Theta", "Θ"),
-        (r"\Gamma", "Γ"),
-        (r"\Lambda", "Λ"),
-        (r"\cdots", "⋯"),
-        (r"\ldots", "…"),
-        (r"\vdots", "⋮"),
-        (r"\ddots", "⋱"),
-        (r"\dots", "…"),
-        (r"\qquad", "   "),
-        (r"\quad", "  "),
-        (r"\left\{", ""),
-        (r"\right\}", ""),
-        (r"\left.", ""),
-        (r"\right.", ""),
-        (r"\left", ""),
-        (r"\right", ""),
-        (r"\neq", "≠"),
-        (r"\leq", "≤"),
-        (r"\geq", "≥"),
-        (r"\iff", "⇔"),
-        (r"\neg", "¬"),
-        (r"\land", "∧"),
-        (r"\lor", "∨"),
-        (r"\cup", "∪"),
-        (r"\cap", "∩"),
-        (r"\sum", "∑"),
-        (r"\prod", "∏"),
-        (r"\int", "∫"),
-        (r"\det", "det"),
-        (r"\ker", "Ker"),
-        (r"\dim", "dim"),
-        (r"\lim", "lim"),
-        (r"\log", "log"),
-        (r"\ln", "ln"),
-        (r"\sin", "sin"),
-        (r"\cos", "cos"),
-        (r"\tan", "tan"),
-        (r"\pm", "±"),
-        (r"\to", "→"),
-        (r"\in", "∈"),
-        (r"\le", "≤"),
-        (r"\ge", "≥"),
-        (r"\mu", "μ"),
-        (r"\pi", "π"),
-        (r"\rho", "ρ"),
-        (r"\tau", "τ"),
-        (r"\phi", "φ"),
-        (r"\,", " "),
-        (r"\;", " "),
-        (r"\!", ""),
-        (r"\{", "{"),
-        (r"\}", "}"),
-    ];
-    for (pat, rep) in replacements {
-        s = s.replace(pat, rep);
-    }
-
-    // Exposants ^{...} et ^x
-    if let Ok(re) = Regex::new(r"\^\{([^{}]+)\}") {
-        s = re
+    if s.contains('^') {
+        s = rx_latex_sup_braced()
             .replace_all(&s, |c: &regex::Captures<'_>| to_superscript(&c[1]))
             .into_owned();
+        if s.contains('^') {
+            s = rx_latex_sup_single()
+                .replace_all(&s, |c: &regex::Captures<'_>| to_superscript(&c[1]))
+                .into_owned();
+        }
     }
-    if let Ok(re) = Regex::new(r"\^([0-9a-zA-Z])") {
-        s = re
-            .replace_all(&s, |c: &regex::Captures<'_>| to_superscript(&c[1]))
-            .into_owned();
-    }
-    // Indices _{...} et _x
-    if let Ok(re) = Regex::new(r"_\{([^{}]+)\}") {
-        s = re
+    if s.contains('_') {
+        s = rx_latex_sub_braced()
             .replace_all(&s, |c: &regex::Captures<'_>| to_subscript(&c[1]))
             .into_owned();
-    }
-    if let Ok(re) = Regex::new(r"_([0-9a-z])") {
-        s = re
-            .replace_all(&s, |c: &regex::Captures<'_>| to_subscript(&c[1]))
-            .into_owned();
-    }
-
-    // Nettoyer un éventuel "_" résiduel devant une lettre calligraphique (ex: X_𝒞 -> X𝒞)
-    if let Ok(re) = Regex::new(r"_([ℬ𝒞ℰℱℒℳ𝒫])") {
-        s = re.replace_all(&s, "$1").into_owned();
+        if s.contains('_') {
+            s = rx_latex_sub_single()
+                .replace_all(&s, |c: &regex::Captures<'_>| to_subscript(&c[1]))
+                .into_owned();
+        }
+        if s.contains('_') {
+            s = rx_latex_sub_cal().replace_all(&s, "$1").into_owned();
+        }
     }
 
-    // Nettoyer espaces multiples
-    if let Ok(re) = Regex::new(r"[ \t]{2,}") {
-        s = re.replace_all(&s, " ").into_owned();
+    if s.contains("  ") || s.contains('\t') {
+        s = rx_multi_space().replace_all(&s, " ").into_owned();
     }
     s.trim().to_string()
 }
@@ -1140,10 +1220,7 @@ fn build_matrix_part(body: &str, delim: &str, split_col: i32) -> MathPart {
 }
 
 fn parse_math_line_parts(line_expr: &str) -> Vec<MathPart> {
-    let env_re = Regex::new(
-        r"(?s)(?:\\left\s*\\?([(\[|{])\s*)?\\begin\{(pmatrix|bmatrix|vmatrix|Vmatrix|matrix|array|cases)\}(?:\{([^{}]*)\})?(.*?)\\end\{(?:pmatrix|bmatrix|vmatrix|Vmatrix|matrix|array|cases)\}(?:\s*\\right\s*\\?([)\]|.}]))?",
-    )
-    .unwrap();
+    let env_re = rx_math_env();
 
     let mut parts = Vec::new();
     let mut last = 0usize;
@@ -1249,22 +1326,20 @@ fn parse_display_math_lines(raw_expr: &str) -> Vec<MathLine> {
 }
 
 fn format_md_inline(raw: &str) -> String {
-    // 1. Remplacer les formules LaTeX inline $...$
     let mut s = raw.to_string();
-    if let Ok(math_re) = Regex::new(r"\$([^$\n]+?)\$") {
-        s = math_re
+    if s.contains('$') {
+        s = rx_md_inline_math()
             .replace_all(&s, |c: &regex::Captures<'_>| prettify_latex(&c[1]))
             .into_owned();
     }
-    // 2. Nettoyer **gras**, *italique*, `code`
-    if let Ok(re) = Regex::new(r"\*\*(.+?)\*\*") {
-        s = re.replace_all(&s, "$1").into_owned();
+    if s.contains('*') {
+        s = rx_md_bold().replace_all(&s, "$1").into_owned();
+        if s.contains('*') {
+            s = rx_md_italic().replace_all(&s, "$1").into_owned();
+        }
     }
-    if let Ok(re) = Regex::new(r"\*([^*\n]+?)\*") {
-        s = re.replace_all(&s, "$1").into_owned();
-    }
-    if let Ok(re) = Regex::new(r"`([^`\n]+?)`") {
-        s = re.replace_all(&s, "$1").into_owned();
+    if s.contains('`') {
+        s = rx_md_code().replace_all(&s, "$1").into_owned();
     }
     s.trim().to_string()
 }
@@ -1289,15 +1364,19 @@ fn parse_table_row_ui(line: &str) -> Vec<SharedString> {
 }
 
 fn sync_preview(ui: &AppWindow, st: &AppState) {
+    sync_preview_inner(ui, st, true);
+}
+
+fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
     let raw = ui.get_note_content().to_string();
     let dark = ui.get_theme_mode() == 1;
-    let img_re = Regex::new(r"^!\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp|svg))(?:\?[^)]*)?\)$").unwrap();
-    let audio_re = Regex::new(r"^\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:wav|ogg|mp3|m4a))(?:\?[^)]*)?\)$").unwrap();
-    let chk_re = Regex::new(r"^[-*+]\s+\[([ xX])\]\s+(.*)$").unwrap();
-    let ord_list_re = Regex::new(r"^(\d+\.)\s+(.*)$").unwrap();
-    let hr_re = Regex::new(r"^(?:-{3,}|\*{3,}|_{3,})$").unwrap();
-    let tbl_sep_re = Regex::new(r"^\|[\s:\-|]+\|$").unwrap();
-    let callout_re = Regex::new(r"^\[!([A-Za-zÀ-ÖØ-öø-ÿ_]+)\]\s*(.*)$").unwrap();
+    let img_re = rx_preview_img();
+    let audio_re = rx_preview_audio();
+    let chk_re = rx_preview_chk();
+    let ord_list_re = rx_preview_ord_list();
+    let hr_re = rx_preview_hr();
+    let tbl_sep_re = rx_preview_tbl_sep();
+    let callout_re = rx_preview_callout();
 
     let lines: Vec<&str> = raw.lines().collect();
     let mut blocks: Vec<PreviewBlock> = Vec::new();
@@ -1336,7 +1415,7 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
             }
             code_count += 1;
             let code_joined = code_lines_raw.join("\n");
-            let highlighted = highlight_code_lines(&code_joined, &lang, dark);
+            let highlighted = highlight_code_cached(st, &code_joined, &lang, dark);
             let slint_lines: Vec<CodeLine> = highlighted
                 .into_iter()
                 .map(|spans| {
@@ -1425,11 +1504,7 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
         if let Some(caps) = img_re.captures(line) {
             let alt = caps.get(1).map(|m| m.as_str()).unwrap_or("Schéma");
             let filename = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            let img = st
-                .storage
-                .get_asset_path(filename)
-                .and_then(|p| load_png_as_slint_image(&p))
-                .unwrap_or_default();
+            let img = load_cached_slint_image(st, filename);
             schema_count += 1;
             let mut blk = empty_preview_block();
             blk.kind = "image".into();
@@ -1588,15 +1663,22 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
     ui.set_outline_items(ModelRc::new(VecModel::from(outline)));
     ui.set_preview_blocks(ModelRc::new(VecModel::from(blocks)));
 
-    // Liens internes [[...]] & rétroliens
+    // Liens internes [[...]] résolus en mémoire (0 accès disque)
     let out_links: Vec<LinkItem> = extract_wikilinks(&raw)
         .into_iter()
         .map(|target| {
-            if let Some(meta) = st.storage.resolve_wikilink(&target) {
+            let key = target.trim().to_lowercase();
+            let resolved = st.notes.iter().find(|n| {
+                let slug = n.id.split('/').nth(1).unwrap_or("").to_lowercase();
+                n.id.to_lowercase() == key
+                    || n.title.trim().to_lowercase() == key
+                    || slug == key
+            });
+            if let Some(meta) = resolved {
                 LinkItem {
-                    id: meta.id.into(),
-                    title: meta.title.into(),
-                    subject: meta.subject.into(),
+                    id: meta.id.as_str().into(),
+                    title: meta.title.as_str().into(),
+                    subject: meta.subject.as_str().into(),
                     exists: true,
                 }
             } else {
@@ -1611,23 +1693,25 @@ fn sync_preview(ui: &AppWindow, st: &AppState) {
         .collect();
     ui.set_outgoing_links(ModelRc::new(VecModel::from(out_links)));
 
-    let backlinks: Vec<LinkItem> = st
-        .current_note
-        .as_ref()
-        .map(|curr| {
-            st.storage
-                .find_backlinks(curr)
-                .into_iter()
-                .map(|m| LinkItem {
-                    id: m.id.into(),
-                    title: m.title.into(),
-                    subject: m.subject.into(),
-                    exists: true,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    ui.set_backlinks(ModelRc::new(VecModel::from(backlinks)));
+    if refresh_backlinks {
+        let backlinks: Vec<LinkItem> = st
+            .current_note
+            .as_ref()
+            .map(|curr| {
+                st.storage
+                    .find_backlinks(curr)
+                    .into_iter()
+                    .map(|m| LinkItem {
+                        id: m.id.into(),
+                        title: m.title.into(),
+                        subject: m.subject.into(),
+                        exists: true,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        ui.set_backlinks(ModelRc::new(VecModel::from(backlinks)));
+    }
 
     let tags_list: Vec<SharedString> = ui
         .get_note_tags()
@@ -1667,6 +1751,8 @@ struct AppState {
     find_matches: Vec<(usize, usize)>,
     find_current: usize,
     audio_recorder: AudioRecorder,
+    image_cache: RefCell<HashMap<String, (SystemTime, SlintImage)>>,
+    code_highlight_cache: RefCell<HashMap<(String, String, bool), Vec<Vec<HighlightSpan>>>>,
 }
 
 fn resolve_data_dir() -> PathBuf {
@@ -1819,7 +1905,7 @@ fn pick_directory_native(initial: &std::path::Path) -> NativeDirPick {
 }
 
 fn collect_selected_schema_files(st: &AppState) -> Vec<PathBuf> {
-    let img_re = Regex::new(r"!\[[^\]]*\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp))(?:\?[^)]*)?\)").unwrap();
+    let img_re = rx_schema_asset();
     let mut seen = HashSet::new();
     let mut files = Vec::new();
     for id in &st.selected_note_ids {
@@ -1879,27 +1965,8 @@ fn show_toast(ui: &AppWindow, toast_timer: &Timer, msg: &str) {
     });
 }
 
-fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
-    let subs = st.storage.list_subjects().unwrap_or_default();
-    let notes = st.storage.list_notes(None).unwrap_or_default();
-    let decks = st.storage.list_decks().unwrap_or_default();
-
-    let mut sub_names: Vec<String> = subs.iter().map(|s| s.name.clone()).collect();
-    if sub_names.is_empty() {
-        sub_names.push("Général".to_string());
-    }
-    st.subjects = sub_names.clone();
-    st.notes = notes;
-    st.decks = decks;
-
-    let valid_ids: HashSet<String> = st.notes.iter().map(|n| n.id.clone()).collect();
-    st.selected_note_ids.retain(|id| valid_ids.contains(id));
-    st.pinned_note_ids.retain(|id| valid_ids.contains(id));
-    st.open_tab_ids.retain(|id| valid_ids.contains(id));
-
-    let sub_model: Vec<SharedString> = sub_names.iter().map(|s| s.as_str().into()).collect();
-    ui.set_subject_options(ModelRc::new(VecModel::from(sub_model)));
-
+/// Met à jour uniquement la sélection active (sidebar, onglets, favori) depuis le cache mémoire (0 accès disque/SQLite).
+fn sync_sidebar_selection_only(ui: &AppWindow, st: &AppState) {
     let active_id = st
         .current_note
         .as_ref()
@@ -1907,9 +1974,9 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
         .unwrap_or("");
     let pinned_set: HashSet<&str> = st.pinned_note_ids.iter().map(|s| s.as_str()).collect();
 
-    let mut by_subject: HashMap<String, Vec<NoteMeta>> = HashMap::new();
-    for s in &sub_names {
-        by_subject.insert(s.clone(), Vec::new());
+    let mut by_subject: HashMap<&str, Vec<&NoteMeta>> = HashMap::new();
+    for s in &st.subjects {
+        by_subject.insert(s.as_str(), Vec::new());
     }
     for n in &st.notes {
         if let Some(fk) = st.filter_kind {
@@ -1925,12 +1992,12 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
         {
             continue;
         }
-        by_subject.entry(n.subject.clone()).or_default().push(n.clone());
+        by_subject.entry(n.subject.as_str()).or_default().push(n);
     }
 
     let mut entries: Vec<SidebarEntry> = Vec::new();
-    for s in &sub_names {
-        let list = by_subject.get(s).map(|v| v.as_slice()).unwrap_or(&[]);
+    for s in &st.subjects {
+        let list = by_subject.get(s.as_str()).map(|v| v.as_slice()).unwrap_or(&[]);
         if (st.filter_kind.is_some() || !st.filter_tag.is_empty()) && list.is_empty() {
             continue;
         }
@@ -1962,7 +2029,46 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
     }
     ui.set_sidebar_entries(ModelRc::new(VecModel::from(entries)));
 
-    let total_due = st.storage.count_due_cards(None);
+    let note_map: HashMap<&str, &NoteMeta> = st.notes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let tab_items: Vec<OpenTabItem> = st
+        .open_tab_ids
+        .iter()
+        .filter_map(|id| {
+            note_map.get(id.as_str()).map(|n| OpenTabItem {
+                id: n.id.as_str().into(),
+                title: n.title.as_str().into(),
+                active: n.id == active_id,
+            })
+        })
+        .collect();
+    ui.set_open_tabs(ModelRc::new(VecModel::from(tab_items)));
+    ui.set_current_note_pinned(!active_id.is_empty() && pinned_set.contains(active_id));
+}
+
+fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
+    let subs = st.storage.list_subjects().unwrap_or_default();
+    let notes = st.storage.list_notes(None).unwrap_or_default();
+    let decks = st.storage.list_decks().unwrap_or_default();
+
+    let mut sub_names: Vec<String> = subs.iter().map(|s| s.name.clone()).collect();
+    if sub_names.is_empty() {
+        sub_names.push("Général".to_string());
+    }
+    st.subjects = sub_names.clone();
+    st.notes = notes;
+    st.decks = decks;
+
+    let valid_ids: HashSet<String> = st.notes.iter().map(|n| n.id.clone()).collect();
+    st.selected_note_ids.retain(|id| valid_ids.contains(id));
+    st.pinned_note_ids.retain(|id| valid_ids.contains(id));
+    st.open_tab_ids.retain(|id| valid_ids.contains(id));
+
+    let sub_model: Vec<SharedString> = sub_names.iter().map(|s| s.as_str().into()).collect();
+    ui.set_subject_options(ModelRc::new(VecModel::from(sub_model)));
+
+    sync_sidebar_selection_only(ui, st);
+
+    let (total_due, due_per_deck) = st.storage.count_due_cards_by_deck(&st.decks);
     ui.set_revisions_count(total_due as i32);
 
     let trash_list = st.storage.list_trash().unwrap_or_default();
@@ -1981,7 +2087,7 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
 
     let stats_ui: Vec<SubjectStatItem> = st
         .storage
-        .get_subject_progress()
+        .compute_subject_progress(&subs, &st.decks)
         .into_iter()
         .map(|sp| SubjectStatItem {
             subject: sp.subject.into(),
@@ -1994,20 +2100,8 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
         .collect();
     ui.set_subject_stats(ModelRc::new(VecModel::from(stats_ui)));
 
-    // Onglets ouverts (Safari / Xcode)
+    let pinned_set: HashSet<&str> = st.pinned_note_ids.iter().map(|s| s.as_str()).collect();
     let note_map: HashMap<&str, &NoteMeta> = st.notes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let tab_items: Vec<OpenTabItem> = st
-        .open_tab_ids
-        .iter()
-        .filter_map(|id| {
-            note_map.get(id.as_str()).map(|n| OpenTabItem {
-                id: n.id.as_str().into(),
-                title: n.title.as_str().into(),
-                active: n.id == active_id,
-            })
-        })
-        .collect();
-    ui.set_open_tabs(ModelRc::new(VecModel::from(tab_items)));
 
     // Favoris épinglés & 3 récents pour l'Accueil minimaliste
     let pinned_cards: Vec<RecentNoteCard> = st
@@ -2025,7 +2119,6 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
         })
         .collect();
     ui.set_pinned_notes(ModelRc::new(VecModel::from(pinned_cards)));
-    ui.set_current_note_pinned(!active_id.is_empty() && pinned_set.contains(active_id));
 
     let recent: Vec<RecentNoteCard> = st
         .notes
@@ -2051,7 +2144,7 @@ fn sync_sidebar_and_subjects(ui: &AppWindow, st: &mut AppState) {
             subject: d.subject.as_str().into(),
             deck_type: d.deck_type.as_str().into(),
             count: d.items.len() as i32,
-            due_count: st.storage.count_due_cards(Some(&d.id)) as i32,
+            due_count: due_per_deck.get(&d.id).copied().unwrap_or(0) as i32,
         })
         .collect();
     ui.set_decks(ModelRc::new(VecModel::from(deck_items)));
@@ -2139,13 +2232,17 @@ fn open_note_in_ui(ui: &AppWindow, st: &mut AppState, note_id: &str) {
             ui.set_convert_note_subject_index(pos as i32);
         }
         ui.set_save_status("Enregistré".into());
-        st.settings.last_note_id = Some(note.id.clone());
-        st.settings.open_tab_ids = st.open_tab_ids.clone();
-        st.settings.pinned_note_ids = st.pinned_note_ids.clone();
-        let _ = st.storage.save_settings(&st.settings);
+        let tabs_changed = st.settings.open_tab_ids != st.open_tab_ids;
+        let last_changed = st.settings.last_note_id.as_deref() != Some(note.id.as_str());
+        if tabs_changed || last_changed {
+            st.settings.last_note_id = Some(note.id.clone());
+            st.settings.open_tab_ids = st.open_tab_ids.clone();
+            st.settings.pinned_note_ids = st.pinned_note_ids.clone();
+            let _ = st.storage.save_settings(&st.settings);
+        }
         st.current_note = Some(note);
         st.dirty_note = false;
-        sync_sidebar_and_subjects(ui, st);
+        sync_sidebar_selection_only(ui, st);
         sync_preview(ui, st);
     } else {
         st.current_note = None;
@@ -2185,6 +2282,12 @@ fn save_current_note(ui: &AppWindow, st: &mut AppState) {
     };
 
     if let Ok(Some(updated)) = st.storage.update_note(&curr.id, &payload) {
+        let meta_changed = curr.id != updated.id
+            || curr.title != updated.title
+            || curr.subject != updated.subject
+            || curr.kind != updated.kind
+            || curr.tags != updated.tags;
+
         if curr.id != updated.id {
             if st.selected_note_ids.remove(&curr.id) {
                 st.selected_note_ids.insert(updated.id.clone());
@@ -2203,13 +2306,23 @@ fn save_current_note(ui: &AppWindow, st: &mut AppState) {
         ui.set_current_subject(updated.subject.as_str().into());
         ui.set_current_title(updated.title.as_str().into());
         ui.set_save_status("Enregistré".into());
-        st.settings.last_note_id = Some(updated.id.clone());
-        st.settings.open_tab_ids = st.open_tab_ids.clone();
-        st.settings.pinned_note_ids = st.pinned_note_ids.clone();
-        let _ = st.storage.save_settings(&st.settings);
+        if meta_changed || st.settings.last_note_id.as_deref() != Some(updated.id.as_str()) {
+            st.settings.last_note_id = Some(updated.id.clone());
+            st.settings.open_tab_ids = st.open_tab_ids.clone();
+            st.settings.pinned_note_ids = st.pinned_note_ids.clone();
+            let _ = st.storage.save_settings(&st.settings);
+        }
+        if !meta_changed {
+            let new_meta = updated.to_meta();
+            if let Some(slot) = st.notes.iter_mut().find(|n| n.id == updated.id) {
+                *slot = new_meta;
+            }
+        }
         st.current_note = Some(updated);
         st.dirty_note = false;
-        sync_sidebar_and_subjects(ui, st);
+        if meta_changed {
+            sync_sidebar_and_subjects(ui, st);
+        }
     }
 }
 
@@ -2400,6 +2513,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let toast_timer = Rc::new(Timer::default());
     let autosave_timer = Rc::new(Timer::default());
+    let preview_timer = Rc::new(Timer::default());
     let pomodoro_timer = Rc::new(Timer::default());
 
     let collapsed_set: HashSet<String> = settings.collapsed_subjects.iter().cloned().collect();
@@ -2437,6 +2551,8 @@ fn main() -> Result<(), slint::PlatformError> {
         find_matches: Vec::new(),
         find_current: 0,
         audio_recorder: AudioRecorder::new(),
+        image_cache: RefCell::new(HashMap::new()),
+        code_highlight_cache: RefCell::new(HashMap::new()),
     }));
 
     // Appliquer les réglages persistants
@@ -2783,7 +2899,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if !st.collapsed_subjects.remove(&s) {
                 st.collapsed_subjects.insert(s);
             }
-            sync_sidebar_and_subjects(&u, &mut st);
+            sync_sidebar_selection_only(&u, &st);
             persist_ui_settings(&u, &mut st);
         });
     }
@@ -2990,12 +3106,17 @@ fn main() -> Result<(), slint::PlatformError> {
         let s3 = schedule_save.clone();
         let ui_w_prev = ui.as_weak();
         let st_c_prev = state.clone();
+        let pt_prev = preview_timer.clone();
         ui.on_note_content_edited(move |_| {
-            if let Some(u) = ui_w_prev.upgrade() {
-                if u.get_view_mode() != 0 {
-                    sync_preview(&u, &st_c_prev.borrow());
+            let ui_w2 = ui_w_prev.clone();
+            let st_c2 = st_c_prev.clone();
+            pt_prev.start(TimerMode::SingleShot, Duration::from_millis(120), move || {
+                if let Some(u) = ui_w2.upgrade() {
+                    if u.get_view_mode() != 0 {
+                        sync_preview_inner(&u, &st_c2.borrow(), false);
+                    }
                 }
-            }
+            });
             s3();
         });
     }
@@ -4298,7 +4419,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 _ => None,
             };
             u.set_filter_kind_index(idx);
-            sync_sidebar_and_subjects(&u, &mut st);
+            sync_sidebar_selection_only(&u, &st);
         });
     }
     {
@@ -4314,7 +4435,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 st.filter_tag = t;
             }
             u.set_filter_tag(st.filter_tag.as_str().into());
-            sync_sidebar_and_subjects(&u, &mut st);
+            sync_sidebar_selection_only(&u, &st);
         });
     }
     {
