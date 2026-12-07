@@ -1623,11 +1623,75 @@ fn split_bold_lead(raw: &str) -> (String, String) {
     (String::new(), format_md_inline(trimmed))
 }
 
-fn parse_table_row_ui(line: &str) -> Vec<SharedString> {
+fn parse_table_row_cells(line: &str) -> Vec<(String, bool)> {
     line.trim_matches('|')
         .split('|')
-        .map(|c| format_md_inline(c.trim()).into())
+        .map(|c| {
+            let tr = c.trim();
+            let bold = tr.starts_with("**") && tr.ends_with("**") && tr.len() > 4;
+            (format_md_inline(tr), bold)
+        })
         .collect()
+}
+
+fn compute_table_col_weights(
+    header: &[(String, bool)],
+    rows: &[Vec<(String, bool)>],
+) -> Vec<i32> {
+    let n = header.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![1000];
+    }
+    let mut max_lens = vec![8usize; n];
+    for (c, (txt, _)) in header.iter().enumerate() {
+        let l = txt.lines().map(|ln| ln.chars().count()).max().unwrap_or(0);
+        max_lens[c] = max_lens[c].max(l);
+    }
+    for row in rows {
+        for (c, (txt, _)) in row.iter().enumerate().take(n) {
+            let l = txt.lines().map(|ln| ln.chars().count()).max().unwrap_or(0);
+            max_lens[c] = max_lens[c].max(l);
+        }
+    }
+    let raw_weights: Vec<f32> = max_lens
+        .iter()
+        .map(|&l| (l.clamp(8, 65) as f32).powf(0.7))
+        .collect();
+    let sum_raw: f32 = raw_weights.iter().sum::<f32>().max(1.0);
+    let floor = ((1000 / n) as i32).min(140);
+    let mut weights: Vec<i32> = raw_weights
+        .iter()
+        .map(|w| ((w / sum_raw) * 1000.0).round() as i32)
+        .map(|w| w.max(floor))
+        .collect();
+
+    let mut diff = 1000 - weights.iter().sum::<i32>();
+    if diff != 0 {
+        let mut widest = 0usize;
+        for (idx, &w) in weights.iter().enumerate() {
+            if w > weights[widest] {
+                widest = idx;
+            }
+        }
+        if weights[widest] + diff >= floor {
+            weights[widest] += diff;
+        } else {
+            for w in weights.iter_mut() {
+                if diff == 0 {
+                    break;
+                }
+                let take = (*w - floor).min(-diff);
+                if take > 0 {
+                    *w -= take;
+                    diff += take;
+                }
+            }
+        }
+    }
+    weights
 }
 
 fn hash_val<T: Hash>(v: &T) -> u64 {
@@ -1795,22 +1859,47 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
             let mut tbl_hasher = DefaultHasher::new();
             "table".hash(&mut tbl_hasher);
             line.hash(&mut tbl_hasher);
-            let header = parse_table_row_ui(line);
+            let raw_header = parse_table_row_cells(line);
             i += 2;
-            let mut rows_ui = Vec::new();
+            let mut raw_rows = Vec::new();
             while i < lines.len() && lines[i].trim().starts_with('|') {
                 let row_trimmed = lines[i].trim();
                 row_trimmed.hash(&mut tbl_hasher);
-                let mut cells = parse_table_row_ui(row_trimmed);
-                cells.resize(header.len(), "".into());
-                rows_ui.push(TableRowData {
-                    cells: ModelRc::new(VecModel::from(cells)),
-                });
+                let mut cells = parse_table_row_cells(row_trimmed);
+                cells.resize(raw_header.len(), (String::new(), false));
+                raw_rows.push(cells);
                 i += 1;
             }
+            let weights = compute_table_col_weights(&raw_header, &raw_rows);
+            let header_ui: Vec<TableCellData> = raw_header
+                .into_iter()
+                .enumerate()
+                .map(|(c, (txt, _))| TableCellData {
+                    text: txt.into(),
+                    weight: weights.get(c).copied().unwrap_or(200),
+                    bold: true,
+                })
+                .collect();
+            let rows_ui: Vec<TableRowData> = raw_rows
+                .into_iter()
+                .map(|row| {
+                    let cells: Vec<TableCellData> = row
+                        .into_iter()
+                        .enumerate()
+                        .map(|(c, (txt, bold))| TableCellData {
+                            text: txt.into(),
+                            weight: weights.get(c).copied().unwrap_or(200),
+                            bold,
+                        })
+                        .collect();
+                    TableRowData {
+                        cells: ModelRc::new(VecModel::from(cells)),
+                    }
+                })
+                .collect();
             let mut blk = empty_preview_block();
             blk.kind = "table".into();
-            blk.table_header = ModelRc::new(VecModel::from(header));
+            blk.table_header = ModelRc::new(VecModel::from(header_ui));
             blk.table_rows = ModelRc::new(VecModel::from(rows_ui));
             new_hashes.push(tbl_hasher.finish());
             blocks.push(blk);
@@ -1889,6 +1978,16 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
             while q_lines.last().is_some_and(|l| l.is_empty()) {
                 q_lines.pop();
             }
+            let q_formatted: Vec<String> = q_lines
+                .iter()
+                .map(|l| {
+                    if let Some(rest) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
+                        format!("• {rest}")
+                    } else {
+                        (*l).to_string()
+                    }
+                })
+                .collect();
             if let Some(first) = q_lines.first() {
                 if let Some(cap) = callout_re.captures(first) {
                     let ctype_raw = cap.get(1).map_or("NOTE", |m| m.as_str()).to_uppercase();
@@ -1907,7 +2006,7 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
                     } else {
                         format_md_inline(title)
                     };
-                    let c_body = format_md_inline(&q_lines[1..].join("\n"));
+                    let c_body = format_md_inline(&q_formatted[1..].join("\n"));
                     let sig = hash_val(&("callout", norm_type, &c_title, &c_body));
                     let mut blk = empty_preview_block();
                     blk.kind = "callout".into();
@@ -1919,7 +2018,7 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
                     continue;
                 }
             }
-            let q_body = format_md_inline(&q_lines.join("\n"));
+            let q_body = format_md_inline(&q_formatted.join("\n"));
             let sig = hash_val(&("quote", &q_body));
             let mut blk = empty_preview_block();
             blk.kind = "quote".into();

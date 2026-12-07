@@ -1,7 +1,7 @@
 import { ScrollView, LineEdit, TextEdit, CheckBox, ComboBox, Slider, Palette } from "std-widgets.slint";
 import { ApplePalette, ThemeHelper, AppleBtn, AppleIconBtn, AppleSegment, FolderIcon, NoteKindIcon, SearchIcon } from "theme.slint";
 import {
-    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData, MatrixCell, MatrixRow, MathPart, MathLine,
+    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableCellData, TableRowData, MatrixCell, MatrixRow, MathPart, MathLine,
     PreviewBlock, LinkItem, OutlineItem, CommandItem,
     RecentNoteCard, PickerNoteItem, GrammarSuggestionItem,
     SymbolItem, DeckSummaryItem, SearchHitItem, TrashEntry, SubjectStatItem
@@ -11,7 +11,7 @@ import { CommandPaletteOverlay } from "overlays.slint";
 
 export {
     Palette,
-    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableRowData, MatrixCell, MatrixRow, MathPart, MathLine,
+    SidebarEntry, OpenTabItem, CodeToken, CodeLine, TableCellData, TableRowData, MatrixCell, MatrixRow, MathPart, MathLine,
     PreviewBlock, LinkItem, OutlineItem, CommandItem,
     RecentNoteCard, PickerNoteItem, GrammarSuggestionItem,
     SymbolItem, DeckSummaryItem, SearchHitItem, TrashEntry, SubjectStatItem
@@ -1743,7 +1743,7 @@ export component AppWindow inherits Window {
                                                     }
                                                 }
 
-                                                if blk.kind == "table" : Rectangle {
+                                                if blk.kind == "table" : tbl-box := Rectangle {
                                                     min-width: 0px;
                                                     border-radius: 10px;
                                                     background: root.t.bg;
@@ -1756,15 +1756,31 @@ export component AppWindow inherits Window {
                                                             background: root.t.hover;
                                                             HorizontalLayout {
                                                                 spacing: 0px;
-                                                                for cell[cidx] in blk.table_header : HorizontalLayout {
-                                                                    horizontal-stretch: 1;
-                                                                    min-width: 0px;
-                                                                    if cidx > 0 : Rectangle { width: 1px; background: root.t.border; }
-                                                                    HorizontalLayout {
-                                                                        horizontal-stretch: 1;
-                                                                        min-width: 0px;
-                                                                        padding: 8px;
-                                                                        Text { horizontal-stretch: 1; text: cell; font-size: 12.5px; font-weight: 700; color: root.t.text; wrap: word-wrap; }
+                                                                for cell[cidx] in blk.table_header : Rectangle {
+                                                                    width: Math.max(0px, (tbl-box.width - 2px) * cell.weight / 1000);
+                                                                    min-height: hdr-vl.preferred-height;
+                                                                    if cidx > 0 : Rectangle {
+                                                                        x: 0px;
+                                                                        y: 0px;
+                                                                        width: 1px;
+                                                                        height: 100%;
+                                                                        background: root.t.border;
+                                                                    }
+                                                                    hdr-vl := VerticalLayout {
+                                                                        width: 100%;
+                                                                        padding-top: 8px;
+                                                                        padding-bottom: 8px;
+                                                                        padding-left: cidx > 0 ? 10px : 9px;
+                                                                        padding-right: 9px;
+                                                                        alignment: center;
+                                                                        Text {
+                                                                            text: cell.text;
+                                                                            font-size: 12.5px;
+                                                                            font-weight: 700;
+                                                                            color: root.t.text;
+                                                                            horizontal-alignment: left;
+                                                                            wrap: word-wrap;
+                                                                        }
                                                                     }
                                                                 }
                                                             }
@@ -1776,15 +1792,31 @@ export component AppWindow inherits Window {
                                                                 background: Math.mod(ridx, 2) == 1 ? root.t.surface : root.t.bg;
                                                                 HorizontalLayout {
                                                                     spacing: 0px;
-                                                                    for cell[cidx] in trow.cells : HorizontalLayout {
-                                                                        horizontal-stretch: 1;
-                                                                        min-width: 0px;
-                                                                        if cidx > 0 : Rectangle { width: 1px; background: root.t.border; }
-                                                                        HorizontalLayout {
-                                                                            horizontal-stretch: 1;
-                                                                            min-width: 0px;
-                                                                            padding: 8px;
-                                                                            Text { horizontal-stretch: 1; text: cell; font-size: 12.5px; color: root.t.text; wrap: word-wrap; }
+                                                                    for cell[cidx] in trow.cells : Rectangle {
+                                                                        width: Math.max(0px, (tbl-box.width - 2px) * cell.weight / 1000);
+                                                                        min-height: cell-vl.preferred-height;
+                                                                        if cidx > 0 : Rectangle {
+                                                                            x: 0px;
+                                                                            y: 0px;
+                                                                            width: 1px;
+                                                                            height: 100%;
+                                                                            background: root.t.border;
+                                                                        }
+                                                                        cell-vl := VerticalLayout {
+                                                                            width: 100%;
+                                                                            padding-top: 8px;
+                                                                            padding-bottom: 8px;
+                                                                            padding-left: cidx > 0 ? 10px : 9px;
+                                                                            padding-right: 9px;
+                                                                            alignment: center;
+                                                                            Text {
+                                                                                text: cell.text;
+                                                                                font-size: 12.5px;
+                                                                                font-weight: cell.bold ? 600 : 400;
+                                                                                color: root.t.text;
+                                                                                horizontal-alignment: left;
+                                                                                wrap: word-wrap;
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
