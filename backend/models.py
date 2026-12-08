@@ -67,8 +67,9 @@ class PromptRequest(BaseModel):
     detail_level: DetailLevel = "standard"
     study_level: str = "BUT / Licence"
     strict_course_only: bool = False
-    flashcards_count: int = Field(default=8, ge=3, le=30)
-    qcm_count: int = Field(default=6, ge=3, le=20)
+    flashcards_count: int = Field(default=8, ge=1, le=50)
+    qcm_count: int = Field(default=6, ge=1, le=50)
+    base_prompt: str = ""
 
 
 class PromptSourceInfo(BaseModel):
@@ -155,6 +156,11 @@ class AppSettings(BaseModel):
     reading_width: int = Field(default=820, ge=480, le=1400)
     high_contrast: bool = False
     dyslexia_mode: bool = False
+    gemini_base_prompt: str = ""
+    pomodoro_work_mins: int = Field(default=25, ge=1, le=120)
+    pomodoro_break_mins: int = Field(default=5, ge=1, le=60)
+    default_flashcards_count: int = Field(default=8, ge=1, le=50)
+    default_qcm_count: int = Field(default=6, ge=1, le=50)
 
 
 class SubjectRenameRequest(BaseModel):

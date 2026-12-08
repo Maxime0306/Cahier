@@ -427,4 +427,49 @@ def test_parity_features_trash_wikilinks_srs_anki_polycopie_and_backup(tmp_path:
     assert r_imp.json()["imported"] >= 2
 
 
+def test_custom_gemini_base_prompt_settings_and_audio_delete(tmp_path: Path):
+    import base64
+
+    client = make_client(tmp_path)
+
+    # Sauvegarde des paramètres Gemini + Pomodoro
+    cur = client.get("/api/settings").json()
+    cur["gemini_base_prompt"] = "Professeur {niveau} orienté examens."
+    cur["pomodoro_work_mins"] = 35
+    cur["pomodoro_break_mins"] = 8
+    cur["default_flashcards_count"] = 10
+    cur["default_qcm_count"] = 7
+    r_put = client.put("/api/settings", json=cur)
+    assert r_put.status_code == 200
+    saved = r_put.json()
+    assert saved["gemini_base_prompt"] == "Professeur {niveau} orienté examens."
+    assert saved["pomodoro_work_mins"] == 35
+    assert saved["pomodoro_break_mins"] == 8
+
+    # Génération de prompt utilisant automatiquement le prompt de base sauvegardé
+    r_prompt = client.post(
+        "/api/prompts/generate",
+        json={
+            "note_ids": [],
+            "actions": ["summary"],
+            "study_level": "L3 Info",
+            "detail_level": "concis",
+        },
+    )
+    assert r_prompt.status_code == 200
+    assert r_prompt.json()["prompt"].startswith("Professeur L3 Info orienté examens.")
+
+    # Upload + suppression d'un mémo vocal (.wav)
+    up = client.post(
+        "/api/assets/upload",
+        json={"filename": "memo.wav", "data_b64": base64.b64encode(b"RIFFWAVE").decode(), "prefix": "memo"},
+    )
+    assert up.status_code in (200, 201)
+    fname = up.json()["filename"]
+    assert client.get(f"/api/assets/{fname}").status_code == 200
+    d = client.delete(f"/api/assets/{fname}")
+    assert d.status_code == 200
+    assert client.get(f"/api/assets/{fname}").status_code == 404
+
+
 

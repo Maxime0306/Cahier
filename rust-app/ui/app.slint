@@ -65,6 +65,7 @@ export component AppWindow inherits Window {
     in property <string> pomodoro_display: "25:00";
     in property <bool> pomodoro_running: false;
     in property <bool> pomodoro_is_break: false;
+    in property <bool> pomodoro_can_reset: false;
     in property <int> pomodoro_sessions: 0;
     callback pomodoro_toggle_requested();
     callback pomodoro_reset_requested();
@@ -89,6 +90,7 @@ export component AppWindow inherits Window {
     callback open_wikilink_requested(string);
     callback toggle_checkbox_requested(int);
     callback play_audio_requested(string);
+    callback delete_audio_requested(string);
 
     // --- Sidebar, Filtres & Recherche FTS5 ---
     in-out property <string> search_query: "";
@@ -196,6 +198,13 @@ export component AppWindow inherits Window {
 
     in-out property <bool> show_prefs_modal: false;
     in-out property <bool> show_save_status_dummy: false;
+    in-out property <string> gemini_base_prompt: "";
+    in-out property <int> pomodoro_work_mins: 25;
+    in-out property <int> pomodoro_break_mins: 5;
+    in-out property <int> default_flashcards_count: 8;
+    in-out property <int> default_qcm_count: 6;
+    callback reset_gemini_prompt_requested();
+    callback save_settings_requested();
 
     callback note_title_edited(string);
     callback note_subject_changed(string);
@@ -418,7 +427,7 @@ export component AppWindow inherits Window {
                 if (root.show_trash_modal) { root.show_trash_modal = false; return accept; }
                 if (root.show_subject_modal) { root.show_subject_modal = false; return accept; }
                 if (root.show_backup_modal) { root.show_backup_modal = false; return accept; }
-                if (root.show_prefs_modal) { root.show_prefs_modal = false; return accept; }
+                if (root.show_prefs_modal) { root.save_settings_requested(); root.show_prefs_modal = false; return accept; }
                 if (root.show_prompt_modal) { root.show_prompt_modal = false; return accept; }
                 if (root.show_drawing_modal) { root.show_drawing_modal = false; return accept; }
                 if (root.show_revisions_modal) { root.show_revisions_modal = false; return accept; }
@@ -641,6 +650,21 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 Text { text: "Sauvegarde"; font-size: 12px; color: root.t.text_secondary; vertical-alignment: center; }
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 10px;
+                        background: n6-prefs.pressed ? root.t.pressed : (n6-prefs.has-hover ? root.t.hover : transparent);
+                        n6-prefs := TouchArea { mouse-cursor: pointer; clicked => { root.open_prefs_requested(); } }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            alignment: start;
+                            Text { width: 16px; text: "⚙"; font-size: 13px; color: root.t.text_secondary; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { text: "Paramètres"; font-size: 13px; color: root.t.text; vertical-alignment: center; }
                         }
                     }
                 }
@@ -1031,40 +1055,49 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // Droite : Statut + Pomodoro (si actif) + [Écrire|Split|Lire] + Primary (Prompt Gemini) + •••
+                        // Droite : Statut + Pomodoro + Focus + [Écrire|Split|Lire] + Primary (Prompt Gemini) + •••
                         HorizontalLayout {
-                            spacing: 12px;
+                            spacing: 10px;
                             alignment: end;
 
-                            if root.pomodoro_running : Rectangle {
-                                y: 11px;
-                                height: 30px;
-                                border-radius: 10px;
-                                background: root.t.accent_soft;
-                                border-width: 1px;
-                                border-color: root.t.accent;
-                                pm-top := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.pomodoro_toggle_requested(); }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Rectangle {
+                                    y: 11px;
+                                    height: 30px;
+                                    border-radius: 10px;
+                                    background: root.pomodoro_running ? root.t.accent_soft : root.t.surface;
+                                    border-width: 1px;
+                                    border-color: root.pomodoro_running ? root.t.accent : root.t.border;
+                                    pm-top := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.pomodoro_toggle_requested(); }
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 5px;
+                                        Text {
+                                            text: root.pomodoro_is_break ? "☕" : "⏱";
+                                            font-size: 12px;
+                                            color: root.pomodoro_running ? root.t.accent : root.t.text_secondary;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.pomodoro_display;
+                                            font-size: 12.5px;
+                                            font-weight: 700;
+                                            color: root.pomodoro_running ? root.t.accent : root.t.text;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    spacing: 6px;
-                                    Text {
-                                        text: root.pomodoro_is_break ? "Pause" : "Focus";
-                                        font-size: 11.5px;
-                                        font-weight: 600;
-                                        color: root.t.accent;
-                                        vertical-alignment: center;
-                                    }
-                                    Text {
-                                        text: root.pomodoro_display;
-                                        font-size: 12.5px;
-                                        font-weight: 700;
-                                        color: root.t.accent;
-                                        vertical-alignment: center;
-                                    }
+                                if root.pomodoro_can_reset : AppleIconBtn {
+                                    y: 11px;
+                                    icon: "↺";
+                                    size: 30px;
+                                    theme: root.t;
+                                    clicked => { root.pomodoro_reset_requested(); }
                                 }
                             }
 
@@ -1091,14 +1124,15 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            if root.focus_mode : AppleBtn {
+                            if root.focus_mode || (root.active_screen == 1 && root.has_current_note) : AppleBtn {
                                 y: 11px;
-                                label: "Quitter Focus";
+                                label: root.focus_mode ? "Quitter Focus" : "Focus";
                                 compact: true;
+                                active: root.focus_mode;
                                 variant: "secondary";
                                 theme: root.t;
                                 clicked => {
-                                    root.focus_mode = false;
+                                    root.focus_mode = !root.focus_mode;
                                     root.toggle_focus_mode_requested();
                                 }
                             }
@@ -1256,8 +1290,7 @@ export component AppWindow inherits Window {
                                         active: root.show_symbols_panel;
                                         theme: root.t;
                                         clicked => {
-                                            root.show_symbols_panel = !root.show_symbols_panel;
-                                            if (root.show_symbols_panel) { root.open_symbols_requested(); }
+                                            root.open_symbols_requested();
                                         }
                                     }
                                     AppleBtn {
@@ -1376,8 +1409,8 @@ export component AppWindow inherits Window {
                                             font-size: 12px;
                                             edited(val) => { root.symbols_search_changed(val); }
                                         }
-                                        AppleSegment { label: "Unicode"; active: !root.symbols_latex_mode; theme: root.t; clicked => { root.symbols_latex_mode = false; } }
-                                        AppleSegment { label: "LaTeX"; active: root.symbols_latex_mode; theme: root.t; clicked => { root.symbols_latex_mode = true; } }
+                                        AppleSegment { label: "Unicode"; active: !root.symbols_latex_mode; theme: root.t; clicked => { root.symbols_latex_mode = false; root.prefs_changed(); } }
+                                        AppleSegment { label: "LaTeX"; active: root.symbols_latex_mode; theme: root.t; clicked => { root.symbols_latex_mode = true; root.prefs_changed(); } }
                                         AppleIconBtn { icon: "✕"; size: 26px; theme: root.t; clicked => { root.show_symbols_panel = false; } }
                                     }
                                 }
@@ -1995,14 +2028,25 @@ export component AppWindow inherits Window {
                                                     clip: true;
                                                     HorizontalLayout {
                                                         padding: 12px;
+                                                        spacing: 8px;
                                                         alignment: space-between;
-                                                        Text { text: @tr("🎙 {}", blk.audio_label); font-size: 13px; font-weight: 600; color: root.t.text; vertical-alignment: center; }
-                                                        AppleBtn {
-                                                            label: "▶ Écouter";
-                                                            compact: true;
-                                                            variant: "secondary";
-                                                            theme: root.t;
-                                                            clicked => { root.play_audio_requested(blk.audio_filename); }
+                                                        Text { text: @tr("🎙 {}", blk.audio_label); font-size: 13px; font-weight: 600; color: root.t.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                                        HorizontalLayout {
+                                                            spacing: 8px;
+                                                            AppleBtn {
+                                                                label: "▶ Écouter";
+                                                                compact: true;
+                                                                variant: "secondary";
+                                                                theme: root.t;
+                                                                clicked => { root.play_audio_requested(blk.audio_filename); }
+                                                            }
+                                                            AppleBtn {
+                                                                label: "Supprimer";
+                                                                compact: true;
+                                                                variant: "danger";
+                                                                theme: root.t;
+                                                                clicked => { root.delete_audio_requested(blk.audio_filename); }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -3593,68 +3637,252 @@ export component AppWindow inherits Window {
         }
     }
 
-    // === MODALE PRÉFÉRENCES TYPOGRAPHIE & ACCESSIBILITÉ ===
+    // === MODALE PARAMÈTRES (GEMINI, APPARENCE, POMODORO & ÉDITEUR) ===
     if root.show_prefs_modal : Rectangle {
         width: 100%;
         height: 100%;
         background: #00000048;
-        TouchArea { clicked => { root.show_prefs_modal = false; } }
+        TouchArea { clicked => { root.save_settings_requested(); root.show_prefs_modal = false; } }
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 460px;
-            height: prefs-layout.preferred-height;
+            width: Math.min(parent.width - 48px, 640px);
+            height: Math.min(parent.height - 48px, 680px);
             border-radius: 14px;
             background: root.t.bg;
             border-width: 1px;
             border-color: root.t.border;
             TouchArea {}
-            prefs-layout := VerticalLayout {
+            VerticalLayout {
                 padding: 24px;
                 spacing: 14px;
-                alignment: start;
                 HorizontalLayout {
                     alignment: space-between;
-                    Text { text: "Typographie & Accessibilité"; font-size: 18px; font-weight: 700; color: root.t.text; vertical-alignment: center; }
-                    AppleIconBtn { icon: "✕"; theme: root.t; clicked => { root.show_prefs_modal = false; } }
+                    Text { text: "Paramètres"; font-size: 18px; font-weight: 700; color: root.t.text; vertical-alignment: center; }
+                    AppleIconBtn { icon: "✕"; theme: root.t; clicked => { root.save_settings_requested(); root.show_prefs_modal = false; } }
                 }
-                HorizontalLayout {
-                    alignment: space-between;
-                    Text { text: @tr("Taille du texte : {} px", root.editor_font_size); font-size: 13px; color: root.t.text; vertical-alignment: center; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        AppleBtn { label: "A-"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.editor_font_size = Math.max(12, root.editor_font_size - 1); root.prefs_changed(); } }
-                        AppleBtn { label: "A+"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.editor_font_size = Math.min(22, root.editor_font_size + 1); root.prefs_changed(); } }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 16px;
+                        padding-right: 6px;
+
+                        // Section 1 : Prompt de base Gemini
+                        Rectangle {
+                            border-radius: 12px;
+                            background: root.t.surface;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Prompt de base Gemini"; font-size: 14px; font-weight: 700; color: root.t.text; vertical-alignment: center; }
+                                    AppleBtn {
+                                        label: "Réinitialiser par défaut";
+                                        compact: true;
+                                        variant: "secondary";
+                                        theme: root.t;
+                                        clicked => { root.reset_gemini_prompt_requested(); }
+                                    }
+                                }
+                                Text {
+                                    text: "Utilisé au début de chaque prompt Gemini. La balise {niveau} est remplacée automatiquement par votre niveau d'études.";
+                                    font-size: 11.5px;
+                                    color: root.t.text_secondary;
+                                    wrap: word-wrap;
+                                }
+                                TextEdit {
+                                    height: 116px;
+                                    font-size: 12.5px;
+                                    text <=> root.gemini_base_prompt;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text { text: "Niveau par défaut :"; font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        text <=> root.ai_level;
+                                        placeholder-text: "BUT / Licence";
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Niveau de détail :"; font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 9px;
+                                        background: root.t.bg;
+                                        border-width: 1px;
+                                        border-color: root.t.border;
+                                        HorizontalLayout {
+                                            padding: 2px;
+                                            spacing: 2px;
+                                            AppleSegment { label: "Concis"; active: root.ai_detail_index == 0; theme: root.t; clicked => { root.ai_detail_index = 0; root.prefs_changed(); } }
+                                            AppleSegment { label: "Standard"; active: root.ai_detail_index == 1; theme: root.t; clicked => { root.ai_detail_index = 1; root.prefs_changed(); } }
+                                            AppleSegment { label: "Approfondi"; active: root.ai_detail_index == 2; theme: root.t; clicked => { root.ai_detail_index = 2; root.prefs_changed(); } }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 16px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Text { text: @tr("Flashcards : {}", root.default_flashcards_count); font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                        AppleBtn { label: "-"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.default_flashcards_count = Math.max(1, root.default_flashcards_count - 1); root.prefs_changed(); } }
+                                        AppleBtn { label: "+"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.default_flashcards_count = Math.min(50, root.default_flashcards_count + 1); root.prefs_changed(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Text { text: @tr("QCM : {}", root.default_qcm_count); font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                        AppleBtn { label: "-"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.default_qcm_count = Math.max(1, root.default_qcm_count - 1); root.prefs_changed(); } }
+                                        AppleBtn { label: "+"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.default_qcm_count = Math.min(50, root.default_qcm_count + 1); root.prefs_changed(); } }
+                                    }
+                                }
+                                CheckBox {
+                                    text: "Strictement basé sur mes cours par défaut (sans invention)";
+                                    checked <=> root.ai_strict_only;
+                                    toggled => { root.prefs_changed(); }
+                                }
+                            }
+                        }
+
+                        // Section 2 : Apparence & Lecture
+                        Rectangle {
+                            border-radius: 12px;
+                            background: root.t.surface;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                Text { text: "Apparence & Lecture"; font-size: 14px; font-weight: 700; color: root.t.text; }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Thème :"; font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 9px;
+                                        background: root.t.bg;
+                                        border-width: 1px;
+                                        border-color: root.t.border;
+                                        HorizontalLayout {
+                                            padding: 2px;
+                                            spacing: 2px;
+                                            AppleSegment { label: "Clair"; active: root.theme_mode == 0; theme: root.t; clicked => { root.set_theme_mode_requested(0); } }
+                                            AppleSegment { label: "Sombre"; active: root.theme_mode == 1; theme: root.t; clicked => { root.set_theme_mode_requested(1); } }
+                                            AppleSegment { label: "Couleur"; active: root.theme_mode == 2; theme: root.t; clicked => { root.set_theme_mode_requested(2); } }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: @tr("Taille du texte : {} px", root.editor_font_size); font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        AppleBtn { label: "A-"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.editor_font_size = Math.max(12, root.editor_font_size - 1); root.prefs_changed(); } }
+                                        AppleBtn { label: "A+"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.editor_font_size = Math.min(22, root.editor_font_size + 1); root.prefs_changed(); } }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: @tr("Largeur de lecture : {} px", root.reading_width); font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        AppleBtn { label: "Étroit"; compact: true; variant: "secondary"; active: root.reading_width <= 680; theme: root.t; clicked => { root.reading_width = 660; root.prefs_changed(); } }
+                                        AppleBtn { label: "Confort"; compact: true; variant: "secondary"; active: root.reading_width > 680 && root.reading_width <= 860; theme: root.t; clicked => { root.reading_width = 820; root.prefs_changed(); } }
+                                        AppleBtn { label: "Large"; compact: true; variant: "secondary"; active: root.reading_width > 860; theme: root.t; clicked => { root.reading_width = 1040; root.prefs_changed(); } }
+                                    }
+                                }
+                                CheckBox {
+                                    text: "Contraste élevé (AAA)";
+                                    checked <=> root.high_contrast;
+                                    toggled => { root.prefs_changed(); }
+                                }
+                                CheckBox {
+                                    text: "Confort lecture / Dyslexie (fond crème doux)";
+                                    checked <=> root.dyslexia_mode;
+                                    toggled => { root.prefs_changed(); }
+                                }
+                            }
+                        }
+
+                        // Section 3 : Éditeur, Pomodoro & Dossiers
+                        Rectangle {
+                            border-radius: 12px;
+                            background: root.t.surface;
+                            border-width: 1px;
+                            border-color: root.t.border;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                Text { text: "Éditeur, Pomodoro & Dossiers"; font-size: 14px; font-weight: 700; color: root.t.text; }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Mode des symboles (Ω) :"; font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 9px;
+                                        background: root.t.bg;
+                                        border-width: 1px;
+                                        border-color: root.t.border;
+                                        HorizontalLayout {
+                                            padding: 2px;
+                                            spacing: 2px;
+                                            AppleSegment { label: "Unicode"; active: !root.symbols_latex_mode; theme: root.t; clicked => { root.symbols_latex_mode = false; root.prefs_changed(); } }
+                                            AppleSegment { label: "LaTeX"; active: root.symbols_latex_mode; theme: root.t; clicked => { root.symbols_latex_mode = true; root.prefs_changed(); } }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Langue du correcteur :"; font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 9px;
+                                        background: root.t.bg;
+                                        border-width: 1px;
+                                        border-color: root.t.border;
+                                        HorizontalLayout {
+                                            padding: 2px;
+                                            spacing: 2px;
+                                            AppleSegment { label: "FR"; active: root.grammar_lang_index == 0; theme: root.t; clicked => { root.grammar_lang_index = 0; root.grammar_lang_changed("FR"); } }
+                                            AppleSegment { label: "EN"; active: root.grammar_lang_index == 1; theme: root.t; clicked => { root.grammar_lang_index = 1; root.grammar_lang_changed("EN"); } }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 16px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Text { text: @tr("Pomodoro Focus : {} min", root.pomodoro_work_mins); font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                        AppleBtn { label: "-"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.pomodoro_work_mins = Math.max(1, root.pomodoro_work_mins - 5); root.prefs_changed(); } }
+                                        AppleBtn { label: "+"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.pomodoro_work_mins = Math.min(120, root.pomodoro_work_mins + 5); root.prefs_changed(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Text { text: @tr("Pause : {} min", root.pomodoro_break_mins); font-size: 12.5px; color: root.t.text; vertical-alignment: center; }
+                                        AppleBtn { label: "-"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.pomodoro_break_mins = Math.max(1, root.pomodoro_break_mins - 1); root.prefs_changed(); } }
+                                        AppleBtn { label: "+"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.pomodoro_break_mins = Math.min(60, root.pomodoro_break_mins + 1); root.prefs_changed(); } }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: @tr("Dossier d'exports : {}", root.export_dir_display); font-size: 12px; color: root.t.text_secondary; vertical-alignment: center; overflow: elide; }
+                                    AppleBtn { label: "Modifier…"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.save_settings_requested(); root.show_prefs_modal = false; root.choose_export_dir_requested(); } }
+                                }
+                            }
+                        }
                     }
                 }
-                HorizontalLayout {
-                    alignment: space-between;
-                    Text { text: @tr("Largeur de lecture : {} px", root.reading_width); font-size: 13px; color: root.t.text; vertical-alignment: center; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        AppleBtn { label: "Étroit"; compact: true; variant: "secondary"; active: root.reading_width <= 680; theme: root.t; clicked => { root.reading_width = 660; root.prefs_changed(); } }
-                        AppleBtn { label: "Confort"; compact: true; variant: "secondary"; active: root.reading_width > 680 && root.reading_width <= 860; theme: root.t; clicked => { root.reading_width = 820; root.prefs_changed(); } }
-                        AppleBtn { label: "Large"; compact: true; variant: "secondary"; active: root.reading_width > 860; theme: root.t; clicked => { root.reading_width = 1040; root.prefs_changed(); } }
-                    }
-                }
-                CheckBox {
-                    text: "Contraste élevé (AAA)";
-                    checked <=> root.high_contrast;
-                    toggled => { root.prefs_changed(); }
-                }
-                CheckBox {
-                    text: "Confort lecture / Dyslexie (fond crème doux)";
-                    checked <=> root.dyslexia_mode;
-                    toggled => { root.prefs_changed(); }
-                }
-                HorizontalLayout {
-                    alignment: space-between;
-                    Text { text: @tr("Exports : {}", root.export_dir_display); font-size: 12px; color: root.t.text_secondary; vertical-alignment: center; overflow: elide; }
-                    AppleBtn { label: "Modifier…"; compact: true; variant: "secondary"; theme: root.t; clicked => { root.show_prefs_modal = false; root.choose_export_dir_requested(); } }
-                }
+
                 HorizontalLayout {
                     alignment: end;
-                    AppleBtn { label: "Fermer"; variant: "primary"; theme: root.t; clicked => { root.show_prefs_modal = false; } }
+                    spacing: 8px;
+                    AppleBtn { label: "Enregistrer & Fermer"; variant: "primary"; theme: root.t; clicked => { root.save_settings_requested(); root.show_prefs_modal = false; } }
                 }
             }
         }

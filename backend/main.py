@@ -254,7 +254,12 @@ def create_app(storage: Storage | None = None) -> FastAPI:
             note = st.get_note(nid)
             if note:
                 notes.append(note)
-        return build_prompt(payload, notes)
+        effective_payload = payload
+        if not (payload.base_prompt or "").strip():
+            saved_base = (st.get_settings() or {}).get("gemini_base_prompt", "") or ""
+            if saved_base.strip():
+                effective_payload = payload.model_copy(update={"base_prompt": saved_base})
+        return build_prompt(effective_payload, notes)
 
     @app.get("/api/prompts/convert-document", response_model=PromptResponse)
     def get_convert_document_prompt(

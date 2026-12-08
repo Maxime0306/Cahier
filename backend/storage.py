@@ -669,6 +669,7 @@ class Storage:
         if not re.fullmatch(
             r"[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp|svg|wav|ogg|mp3|m4a|webm)",
             filename,
+            flags=re.IGNORECASE,
         ):
             return None
         candidate = (self.assets_dir / filename).resolve()

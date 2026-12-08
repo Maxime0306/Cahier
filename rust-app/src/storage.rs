@@ -49,7 +49,7 @@ fn word_re() -> &'static Regex {
 fn asset_filename_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp|svg|wav|ogg|mp3|m4a)$")
+        Regex::new(r"^[a-zA-Z0-9._-]+\.(?i:png|jpg|jpeg|webp|svg|wav|ogg|mp3|m4a|webm)$")
             .expect("valid asset regex")
     })
 }

@@ -42,6 +42,11 @@
     },
   ];
 
+  const DEFAULT_GEMINI_BASE_PROMPT =
+    "Tu es un tuteur pédagogique expert pour un étudiant de niveau {niveau}.\n" +
+    "Réponds en français, de manière claire, structurée et directement exploitable.\n" +
+    "Utilise le format Markdown : titres hiérarchiques (##, ###), listes, blocs de code avec langage précisé, et formules mathématiques en LaTeX ($...$ en ligne, $$...$$ en bloc).";
+
   const DEFAULT_SETTINGS = {
     theme: "light",
     view_mode: "split",
@@ -69,6 +74,11 @@
     reading_width: 820,
     high_contrast: false,
     dyslexia_mode: false,
+    gemini_base_prompt: "",
+    pomodoro_work_mins: 25,
+    pomodoro_break_mins: 5,
+    default_flashcards_count: 8,
+    default_qcm_count: 6,
   };
 
   function nowIso() {
@@ -186,14 +196,29 @@
     }
     if (!actionLines.length) actionLines.push("- Réalise une fiche de révision synthétique.");
 
+    const detailMap = {
+      concis: "Sois très synthétique : va droit à l'essentiel avec des listes à puces courtes.",
+      standard: "Équilibre clarté et précision : explique les concepts clés avec des exemples concrets.",
+      approfondi: "Développe en profondeur : inclus nuances, démonstrations ou cas limites importants.",
+    };
+    const baseTpl = (payload.base_prompt || "").trim() || DEFAULT_GEMINI_BASE_PROMPT;
+    const studyLevel = payload.study_level || "BUT / Licence";
     const blocks = [];
     blocks.push(
-      `Tu es un professeur assistant expert. Niveau : ${payload.study_level || "BUT / Licence"}. Niveau de détail : ${payload.detail_level || "standard"}.`
+      baseTpl.replaceAll("{niveau}", studyLevel) +
+        "\n" +
+        (detailMap[payload.detail_level || "standard"] || detailMap.standard)
     );
     if (payload.strict_course_only) {
-      blocks.push("CONTRAINTE STRICTE : Réponds uniquement à partir des extraits de cours fournis ci-dessous.");
+      blocks.push(
+        "CONTRAINTE STRICTE : Appuie-toi UNIQUEMENT sur les ressources de cours fournies ci-dessous. Si une information manque, indique-le explicitement sans inventer."
+      );
+    } else {
+      blocks.push(
+        "Appuie-toi prioritairement sur les ressources de cours fournies ci-dessous, et complète brièvement si nécessaire pour clarifier un point."
+      );
     }
-    blocks.push("Tâches demandées :\n" + actionLines.join("\n"));
+    blocks.push("## Tâches à réaliser (dans cet ordre exact)\n" + actionLines.join("\n"));
 
     if ((payload.selected_text || "").trim()) {
       blocks.push(
@@ -748,15 +773,20 @@
     }
 
     async generatePrompt(payload) {
+      let effectivePayload = { ...payload };
+      if (!(effectivePayload.base_prompt || "").trim()) {
+        const s = await this.getSettings();
+        if (s && s.gemini_base_prompt) effectivePayload.base_prompt = s.gemini_base_prompt;
+      }
       if (this.mode === "api") {
-        return this._apiJson("./api/prompts/generate", { method: "POST", body: JSON.stringify(payload) });
+        return this._apiJson("./api/prompts/generate", { method: "POST", body: JSON.stringify(effectivePayload) });
       }
       const notes = [];
-      for (const id of payload.note_ids || []) {
+      for (const id of effectivePayload.note_ids || []) {
         const n = await this.bdb._get("notes", id);
         if (n) notes.push(n);
       }
-      return buildPromptLocal(payload, notes);
+      return buildPromptLocal(effectivePayload, notes);
     }
 
     async getConvertPrompt(level, keepExact, extra) {
@@ -1189,5 +1219,6 @@
   }
 
   global.CahierStore = new CahierStore();
-  global.CahierHelpers = { escapeXml, extractWikilinks, sm2Review, makeExcerpt };
+  global.CahierStore.DEFAULT_GEMINI_BASE_PROMPT = DEFAULT_GEMINI_BASE_PROMPT;
+  global.CahierHelpers = { escapeXml, extractWikilinks, sm2Review, makeExcerpt, DEFAULT_GEMINI_BASE_PROMPT };
 })(window);

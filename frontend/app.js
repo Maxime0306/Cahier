@@ -132,6 +132,14 @@
     $("#pref-width-val").textContent = s.reading_width || 820;
     $("#pref-dyslexia").checked = !!s.dyslexia_mode;
     $("#pref-high-contrast").checked = !!s.high_contrast;
+
+    if ($("#grammar-lang") && s.grammar_lang) $("#grammar-lang").value = s.grammar_lang;
+    if ($("#ai-level") && s.ai_level) $("#ai-level").value = s.ai_level;
+    if ($("#ai-detail") && s.ai_detail) $("#ai-detail").value = s.ai_detail;
+    if ($("#ai-strict-only")) $("#ai-strict-only").checked = !!s.ai_strict_only;
+    if (s.symbol_mode) {
+      $$(".sym-mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === s.symbol_mode));
+    }
   }
 
   async function persistSettings() {
@@ -195,8 +203,9 @@
     // Protéger les audios [Label](/api/assets/file.wav) et images ![]()
     let schemasCount = 0;
     safeMd = safeMd.replace(
-      /^\[([^\]]*)\]\((\/api\/assets\/[a-zA-Z0-9._-]+\.(?:wav|ogg|mp3|m4a|webm)(?:\?[^)]*)?)\)$/gm,
-      (_, lbl, url) => `<div class="audio-card" data-audio-url="${esc(url)}"><span>🎙 ${esc(lbl || "Mémo vocal")}</span><audio controls src=""></audio></div>`
+      /^\[([^\]]*)\]\((\/api\/assets\/([a-zA-Z0-9._-]+\.(?:wav|ogg|mp3|m4a|webm))(?:\?[^)]*)?)\)$/gmi,
+      (_, lbl, url, fname) =>
+        `<div class="audio-card" data-audio-url="${esc(url)}" data-filename="${esc(fname)}"><span>🎙 ${esc(lbl || "Mémo vocal")}</span><div class="audio-card-actions"><audio controls src=""></audio><button class="btn btn-danger btn-sm audio-del-btn" title="Supprimer le mémo vocal">Supprimer</button></div></div>`
     );
     safeMd = safeMd.replace(
       /^!\[([^\]]*)\]\((\/api\/assets\/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp|svg))(?:\?[^)]*)?)\)$/gm,
@@ -356,6 +365,21 @@
     for (const ac of container.querySelectorAll(".audio-card")) {
       const audio = ac.querySelector("audio");
       if (audio) audio.src = await Store.resolveAssetSrc(ac.dataset.audioUrl);
+      const delBtn = ac.querySelector(".audio-del-btn");
+      if (delBtn) {
+        delBtn.onclick = async () => {
+          const fname = ac.dataset.filename;
+          if (!fname) return;
+          await Store.deleteAsset(fname);
+          const ta = $("#note-content");
+          ta.value = ta.value
+            .split(/\r?\n/)
+            .filter((l) => !l.includes(fname))
+            .join("\n");
+          schedulePreviewAndSave();
+          showToast("Mémo vocal supprimé.");
+        };
+      }
     }
 
     // Events cases à cocher & wikilinks
@@ -703,19 +727,21 @@
     state.pomodoroRunning = true;
     updatePomodoroDisplay();
     state.pomodoroTimer = setInterval(async () => {
+      const workMins = Math.max(1, Math.min(120, Number(state.settings.pomodoro_work_mins || 25)));
+      const breakMins = Math.max(1, Math.min(60, Number(state.settings.pomodoro_break_mins || 5)));
       if (state.pomodoroSecs > 0) {
         state.pomodoroSecs--;
       } else {
         if (!state.pomodoroIsBreak) {
           state.settings.pomodoro_sessions = (state.settings.pomodoro_sessions || 0) + 1;
           await persistSettings();
-          await Store.recordFocusSession(state.currentNote ? state.currentNote.subject : "Général", 25 * 60);
+          await Store.recordFocusSession(state.currentNote ? state.currentNote.subject : "Général", workMins * 60);
           state.pomodoroIsBreak = true;
-          state.pomodoroSecs = 5 * 60;
-          showToast("Session Focus terminée ! Pause de 5 minutes.");
+          state.pomodoroSecs = breakMins * 60;
+          showToast(`Session Focus terminée ! Pause de ${breakMins} minute(s).`);
         } else {
           state.pomodoroIsBreak = false;
-          state.pomodoroSecs = 25 * 60;
+          state.pomodoroSecs = workMins * 60;
           showToast("Pause terminée — prêt pour une session Focus !");
         }
       }
@@ -1116,6 +1142,8 @@
     state.settings = await Store.getSettings();
     state.openTabIds = state.settings.open_tab_ids || [];
     state.pinnedNoteIds = state.settings.pinned_note_ids || [];
+    state.pomodoroSecs = Math.max(1, Math.min(120, Number(state.settings.pomodoro_work_mins || 25))) * 60;
+    updatePomodoroDisplay();
     applySettingsToDom(state.settings);
     await refreshData();
 
@@ -1293,8 +1321,8 @@
     });
 
     // Symboles
-    let symCat = "logique";
-    let symMode = "unicode";
+    let symCat = state.settings.symbol_cat || "logique";
+    let symMode = state.settings.symbol_mode || "unicode";
     const renderSymbols = () => {
       const q = ($("#symbols-search").value || "").trim().toLowerCase();
       const grid = $("#symbols-grid");
@@ -1326,7 +1354,9 @@
     $$(".sym-mode-btn").forEach((b) => {
       b.onclick = () => {
         symMode = b.dataset.mode;
+        state.settings.symbol_mode = symMode;
         $$(".sym-mode-btn").forEach((x) => x.classList.toggle("active", x === b));
+        persistSettings();
       };
     });
     $("#symbols-search").oninput = renderSymbols;
@@ -1517,7 +1547,72 @@
       applySettingsToDom(state.settings);
       persistSettings();
     };
-    $("#btn-menu-prefs").onclick = () => $("#prefs-modal").classList.remove("hidden");
+    // Paramètres (Gemini, Apparence, Pomodoro & Éditeur)
+    const openPrefsModal = () => {
+      const s = state.settings;
+      const defaultPrompt = Store.DEFAULT_GEMINI_BASE_PROMPT || "";
+      $("#pref-gemini-base-prompt").value = (s.gemini_base_prompt || "").trim() || defaultPrompt;
+      $("#pref-ai-level").value = s.ai_level || "BUT / Licence";
+      $("#pref-ai-detail").value = s.ai_detail || "standard";
+      $("#pref-flashcards-count").value = s.default_flashcards_count || 8;
+      $("#pref-qcm-count").value = s.default_qcm_count || 6;
+      $("#pref-ai-strict").checked = !!s.ai_strict_only;
+      $("#pref-theme").value = ["light", "dark", "color"].includes(s.theme) ? s.theme : "light";
+      $("#pref-font-size").value = s.editor_font_size || 14;
+      $("#pref-font-val").textContent = s.editor_font_size || 14;
+      $("#pref-reading-width").value = s.reading_width || 820;
+      $("#pref-width-val").textContent = s.reading_width || 820;
+      $("#pref-dyslexia").checked = !!s.dyslexia_mode;
+      $("#pref-high-contrast").checked = !!s.high_contrast;
+      $("#pref-symbol-mode").value = s.symbol_mode === "latex" ? "latex" : "unicode";
+      $("#pref-grammar-lang").value = s.grammar_lang === "en" ? "en" : "fr";
+      $("#pref-pomo-work").value = s.pomodoro_work_mins || 25;
+      $("#pref-pomo-break").value = s.pomodoro_break_mins || 5;
+      $("#prefs-modal").classList.remove("hidden");
+    };
+    const savePrefsFromModal = async (closeModal = true) => {
+      const defaultPrompt = (Store.DEFAULT_GEMINI_BASE_PROMPT || "").trim();
+      const rawPrompt = ($("#pref-gemini-base-prompt").value || "").trim();
+      state.settings.gemini_base_prompt = !rawPrompt || rawPrompt === defaultPrompt ? "" : rawPrompt;
+      state.settings.ai_level = $("#pref-ai-level").value.trim() || "BUT / Licence";
+      state.settings.ai_detail = $("#pref-ai-detail").value || "standard";
+      state.settings.default_flashcards_count = Math.max(1, Math.min(50, Number($("#pref-flashcards-count").value) || 8));
+      state.settings.default_qcm_count = Math.max(1, Math.min(50, Number($("#pref-qcm-count").value) || 6));
+      state.settings.ai_strict_only = $("#pref-ai-strict").checked;
+      state.settings.theme = $("#pref-theme").value || "light";
+      state.settings.editor_font_size = Number($("#pref-font-size").value) || 14;
+      state.settings.reading_width = Number($("#pref-reading-width").value) || 820;
+      state.settings.dyslexia_mode = $("#pref-dyslexia").checked;
+      state.settings.high_contrast = $("#pref-high-contrast").checked;
+      state.settings.symbol_mode = $("#pref-symbol-mode").value === "latex" ? "latex" : "unicode";
+      symMode = state.settings.symbol_mode;
+      state.settings.grammar_lang = $("#pref-grammar-lang").value === "en" ? "en" : "fr";
+
+      const prevWork = Number(state.settings.pomodoro_work_mins || 25);
+      const prevBreak = Number(state.settings.pomodoro_break_mins || 5);
+      const newWork = Math.max(1, Math.min(120, Number($("#pref-pomo-work").value) || 25));
+      const newBreak = Math.max(1, Math.min(60, Number($("#pref-pomo-break").value) || 5));
+      state.settings.pomodoro_work_mins = newWork;
+      state.settings.pomodoro_break_mins = newBreak;
+      if (!state.pomodoroRunning) {
+        if (!state.pomodoroIsBreak && newWork !== prevWork) {
+          state.pomodoroSecs = newWork * 60;
+          updatePomodoroDisplay();
+        } else if (state.pomodoroIsBreak && newBreak !== prevBreak) {
+          state.pomodoroSecs = newBreak * 60;
+          updatePomodoroDisplay();
+        }
+      }
+      applySettingsToDom(state.settings);
+      await persistSettings();
+      if (closeModal) {
+        $("#prefs-modal").classList.add("hidden");
+        showToast("Paramètres enregistrés.");
+      }
+    };
+    $("#btn-menu-prefs").onclick = openPrefsModal;
+    if ($("#btn-open-prefs")) $("#btn-open-prefs").onclick = openPrefsModal;
+    if ($("#btn-open-prefs-top")) $("#btn-open-prefs-top").onclick = openPrefsModal;
 
     $$("#export-menu [data-export]").forEach((b) => {
       b.onclick = async () => {
@@ -1540,9 +1635,20 @@
       };
     });
 
-    // Préférences typo & accessibilité
-    $("#btn-close-prefs").onclick = () => $("#prefs-modal").classList.add("hidden");
-    $("#prefs-backdrop").onclick = () => $("#prefs-modal").classList.add("hidden");
+    $("#btn-close-prefs").onclick = () => savePrefsFromModal(true);
+    $("#prefs-backdrop").onclick = () => savePrefsFromModal(true);
+    $("#btn-save-prefs").onclick = () => savePrefsFromModal(true);
+    $("#btn-reset-gemini-prompt").onclick = async () => {
+      $("#pref-gemini-base-prompt").value = Store.DEFAULT_GEMINI_BASE_PROMPT || "";
+      state.settings.gemini_base_prompt = "";
+      await persistSettings();
+      showToast("Prompt Gemini réinitialisé par défaut.");
+    };
+    $("#pref-theme").onchange = (e) => {
+      state.settings.theme = e.target.value;
+      applySettingsToDom(state.settings);
+      persistSettings();
+    };
     $("#pref-font-size").oninput = (e) => {
       state.settings.editor_font_size = Number(e.target.value);
       applySettingsToDom(state.settings);
@@ -1714,8 +1820,9 @@
         detail_level: $("#ai-detail").value,
         study_level: $("#ai-level").value,
         strict_course_only: $("#ai-strict-only").checked,
-        flashcards_count: 8,
-        qcm_count: 6,
+        flashcards_count: state.settings.default_flashcards_count || 8,
+        qcm_count: state.settings.default_qcm_count || 6,
+        base_prompt: state.settings.gemini_base_prompt || "",
       });
       $("#generated-prompt").value = resp.prompt;
       $("#prompt-stats").textContent = `${resp.char_count} car. · ~${resp.estimated_tokens} tok.`;
@@ -1789,6 +1896,7 @@
         { title: "Accueil", shortcut: "", run: () => showHome() },
         { title: "Atelier Prompt Gemini", shortcut: "", run: () => openDrawer("courses") },
         { title: "Révisions SM-2 & Stats", shortcut: "", run: () => $("#btn-open-revisions").click() },
+        { title: "Paramètres (Gemini, Apparence, Pomodoro)", shortcut: "", run: openPrefsModal },
         { title: "Basculer Mode Focus", shortcut: "", run: () => $("#btn-focus-mode").click() },
         { title: "Changer de thème (Clair / Sombre / Couleur)", shortcut: "", run: () => {
           const ord = ["light", "dark", "color"];

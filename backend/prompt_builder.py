@@ -7,6 +7,13 @@ from backend.models import (
     PromptSourceInfo,
 )
 
+DEFAULT_GEMINI_BASE_PROMPT = (
+    "Tu es un tuteur pédagogique expert pour un étudiant de niveau {niveau}.\n"
+    "Réponds en français, de manière claire, structurée et directement exploitable.\n"
+    "Utilise le format Markdown : titres hiérarchiques (##, ###), listes, blocs de code avec langage précisé, "
+    "et formules mathématiques en LaTeX ($...$ en ligne, $$...$$ en bloc)."
+)
+
 DETAIL_INSTRUCTIONS = {
     "concis": "Sois très synthétique : va droit à l'essentiel avec des listes à puces courtes.",
     "standard": "Équilibre clarté et précision : explique les concepts clés avec des exemples concrets.",
@@ -75,15 +82,9 @@ def build_prompt(request: PromptRequest, notes: list[NoteDetail]) -> PromptRespo
     lines: list[str] = []
 
     # 1. Rôle et cadre général (clair et direct pour Hydrogen Low)
-    lines.append(
-        f"Tu es un tuteur pédagogique expert pour un étudiant de niveau {request.study_level}."
-    )
-    lines.append("Réponds en français, de manière claire, structurée et directement exploitable.")
+    base_tpl = (request.base_prompt or "").strip() or DEFAULT_GEMINI_BASE_PROMPT
+    lines.append(base_tpl.replace("{niveau}", request.study_level))
     lines.append(DETAIL_INSTRUCTIONS.get(request.detail_level, DETAIL_INSTRUCTIONS["standard"]))
-    lines.append(
-        "Utilise le format Markdown : titres hiérarchiques (##, ###), listes, blocs de code avec langage précisé, "
-        "et formules mathématiques en LaTeX ($...$ en ligne, $$...$$ en bloc)."
-    )
     if request.strict_course_only:
         lines.append(
             "CONTRAINTE STRICTE : Appuie-toi UNIQUEMENT sur les ressources de cours fournies ci-dessous. "

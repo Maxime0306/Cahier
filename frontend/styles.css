@@ -1089,12 +1089,19 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 10px 14px;
   margin: 10px 0;
   border-radius: 10px;
   background: var(--bg);
   border: 1px solid var(--border);
+}
+.audio-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .audio-card audio { height: 32px; }
 

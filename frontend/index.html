@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Cahier — Notes de cours</title>
   <link rel="icon" type="image/svg+xml" href="./cahier.svg" />
-  <link rel="stylesheet" href="./styles.css?v=12" />
+  <link rel="stylesheet" href="./styles.css?v=13" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <link id="hljs-theme" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/marked@14.1.2/marked.min.js"></script>
@@ -13,8 +13,8 @@
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
-  <script defer src="./storage-adapter.js?v=12"></script>
-  <script defer src="./app.js?v=12"></script>
+  <script defer src="./storage-adapter.js?v=13"></script>
+  <script defer src="./app.js?v=13"></script>
 </head>
 <body>
   <div id="app-shell" class="app-shell">
@@ -30,6 +30,7 @@
           <button id="btn-home" class="icon-btn" title="Accueil">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
           </button>
+          <button id="btn-open-prefs-top" class="icon-btn" title="Paramètres">⚙</button>
           <button id="btn-toggle-sidebar" class="icon-btn" title="Masquer la barre latérale">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="11 17 6 12 11 7"/><polyline points="18 17 13 12 18 7"/></svg>
           </button>
@@ -70,6 +71,10 @@
             <span>Sauvegarde</span>
           </button>
         </div>
+        <button id="btn-open-prefs" class="nav-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Paramètres</span>
+        </button>
       </div>
 
       <!-- FILTRES TYPE + TAG -->
@@ -149,7 +154,7 @@
               <button class="export-item" data-export="poly-docx">Polycopié matière (.docx)</button>
               <hr style="border:none;border-top:1px solid var(--border);margin:4px 0" />
               <button class="export-item" id="btn-menu-outline">Afficher / masquer le Plan</button>
-              <button class="export-item" id="btn-menu-prefs">Typographie &amp; Accessibilité</button>
+              <button class="export-item" id="btn-menu-prefs">Paramètres</button>
               <button class="export-item danger hidden" id="btn-delete-note">Mettre ce cours à la corbeille</button>
             </div>
           </div>
@@ -584,31 +589,108 @@
     </div>
   </div>
 
-  <!-- MODALE PRÉFÉRENCES -->
+  <!-- MODALE PARAMÈTRES (GEMINI, APPARENCE, POMODORO & ÉDITEUR) -->
   <div id="prefs-modal" class="modal hidden">
     <div id="prefs-backdrop" class="modal-backdrop"></div>
-    <div class="modal-panel narrow">
+    <div class="modal-panel wide" style="max-width:680px">
       <div class="modal-header">
-        <h2>Typographie &amp; Accessibilité</h2>
+        <h2>Paramètres</h2>
         <button id="btn-close-prefs" class="icon-btn">✕</button>
       </div>
-      <div class="modal-body">
-        <div class="field-block">
-          <span class="field-label">Taille police éditeur (<span id="pref-font-val">14</span> px)</span>
-          <input id="pref-font-size" type="range" min="12" max="22" value="14" />
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px">
+        <div class="links-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+            <div class="links-card-title" style="margin-bottom:0">PROMPT DE BASE GEMINI</div>
+            <button id="btn-reset-gemini-prompt" class="btn-subtle btn-sm">Réinitialiser par défaut</button>
+          </div>
+          <p style="font-size:12px;color:var(--text-sec);margin:0 0 8px">Utilisé au début de chaque prompt Gemini. La balise <code>{niveau}</code> est remplacée automatiquement par votre niveau d'études.</p>
+          <textarea id="pref-gemini-base-prompt" class="input-sm" rows="5" style="width:100%;resize:vertical;font-family:var(--font-sans);line-height:1.45"></textarea>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
+            <label class="field-block" style="margin:0">
+              <span class="field-label">Niveau d'études par défaut</span>
+              <input id="pref-ai-level" class="input-sm" type="text" placeholder="BUT / Licence" />
+            </label>
+            <label class="field-block" style="margin:0">
+              <span class="field-label">Niveau de détail</span>
+              <select id="pref-ai-detail" class="input-sm">
+                <option value="concis">Concis</option>
+                <option value="standard">Standard</option>
+                <option value="approfondi">Approfondi</option>
+              </select>
+            </label>
+            <label class="field-block" style="margin:0">
+              <span class="field-label">Nb Flashcards par défaut</span>
+              <input id="pref-flashcards-count" class="input-sm" type="number" min="1" max="50" value="8" />
+            </label>
+            <label class="field-block" style="margin:0">
+              <span class="field-label">Nb QCM par défaut</span>
+              <input id="pref-qcm-count" class="input-sm" type="number" min="1" max="50" value="6" />
+            </label>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;margin-top:10px">
+            <input id="pref-ai-strict" type="checkbox" />
+            <span>Strictement basé sur mes cours par défaut (sans invention)</span>
+          </label>
         </div>
-        <div class="field-block">
-          <span class="field-label">Largeur de lecture (<span id="pref-width-val">820</span> px)</span>
-          <input id="pref-reading-width" type="range" min="580" max="1200" step="20" value="820" />
+
+        <div class="links-card" style="display:flex;flex-direction:column;gap:10px">
+          <div class="links-card-title" style="margin-bottom:0">APPARENCE &amp; LECTURE</div>
+          <label class="field-block" style="margin:0">
+            <span class="field-label">Thème</span>
+            <select id="pref-theme" class="input-sm">
+              <option value="light">Clair</option>
+              <option value="dark">Sombre</option>
+              <option value="color">Couleur macOS</option>
+            </select>
+          </label>
+          <div class="field-block" style="margin:0">
+            <span class="field-label">Taille police éditeur (<span id="pref-font-val">14</span> px)</span>
+            <input id="pref-font-size" type="range" min="12" max="22" value="14" />
+          </div>
+          <div class="field-block" style="margin:0">
+            <span class="field-label">Largeur de lecture (<span id="pref-width-val">820</span> px)</span>
+            <input id="pref-reading-width" type="range" min="580" max="1200" step="20" value="820" />
+          </div>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input id="pref-dyslexia" type="checkbox" />
+            <span>Mode Dyslexie (fond crème doux anti-éblouissement)</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input id="pref-high-contrast" type="checkbox" />
+            <span>Haut contraste (AAA)</span>
+          </label>
         </div>
-        <label style="display:flex;align-items:center;gap:8px">
-          <input id="pref-dyslexia" type="checkbox" />
-          <span>Mode Dyslexie (fond crème doux anti-éblouissement)</span>
-        </label>
-        <label style="display:flex;align-items:center;gap:8px">
-          <input id="pref-high-contrast" type="checkbox" />
-          <span>Haut contraste (AAA)</span>
-        </label>
+
+        <div class="links-card">
+          <div class="links-card-title">ÉDITEUR, SYMBOLES &amp; POMODORO</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <label class="field-block" style="margin:0">
+              <span class="field-label">Mode des symboles (Ω)</span>
+              <select id="pref-symbol-mode" class="input-sm">
+                <option value="unicode">Unicode</option>
+                <option value="latex">LaTeX ($...$)</option>
+              </select>
+            </label>
+            <label class="field-block" style="margin:0">
+              <span class="field-label">Langue du correcteur</span>
+              <select id="pref-grammar-lang" class="input-sm">
+                <option value="fr">Français (FR)</option>
+                <option value="en">Anglais (EN)</option>
+              </select>
+            </label>
+            <label class="field-block" style="margin:0">
+              <span class="field-label">Pomodoro Focus (minutes)</span>
+              <input id="pref-pomo-work" class="input-sm" type="number" min="1" max="120" value="25" />
+            </label>
+            <label class="field-block" style="margin:0">
+              <span class="field-label">Pomodoro Pause (minutes)</span>
+              <input id="pref-pomo-break" class="input-sm" type="number" min="1" max="60" value="5" />
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content:flex-end">
+        <button id="btn-save-prefs" class="btn btn-primary">Enregistrer &amp; Fermer</button>
       </div>
     </div>
   </div>

@@ -252,6 +252,7 @@ mod tests {
             strict_course_only: true,
             flashcards_count: 8,
             qcm_count: 6,
+            ..Default::default()
         };
 
         let resp = build_prompt(&req, &[n1, n2]);
@@ -394,6 +395,7 @@ Voici tes révisions basées sur le cours !
             reading_width: 920,
             high_contrast: true,
             dyslexia_mode: true,
+            ..Default::default()
         };
         s1.save_settings(&updated).unwrap();
         assert!(tmp.path().join("settings.json").exists());
@@ -780,5 +782,49 @@ Voici tes révisions basées sur le cours !
                 "Deux spans adjacents ne devraient pas avoir la même couleur"
             );
         }
+    }
+
+    #[test]
+    fn test_custom_gemini_base_prompt_settings_and_audio_delete() {
+        let tmp = TempDir::new().unwrap();
+        let storage = Storage::new(tmp.path().to_path_buf()).unwrap();
+
+        let mut settings = storage.get_settings();
+        settings.gemini_base_prompt = "Coach {niveau} ultra concis en français.".to_string();
+        settings.pomodoro_work_mins = 40;
+        settings.pomodoro_break_mins = 10;
+        settings.default_flashcards_count = 12;
+        settings.default_qcm_count = 9;
+        storage.save_settings(&settings).unwrap();
+
+        let reloaded = storage.get_settings();
+        assert_eq!(reloaded.gemini_base_prompt, settings.gemini_base_prompt);
+        assert_eq!(reloaded.pomodoro_work_mins, 40);
+        assert_eq!(reloaded.pomodoro_break_mins, 10);
+        assert_eq!(reloaded.default_flashcards_count, 12);
+        assert_eq!(reloaded.default_qcm_count, 9);
+
+        let resp = build_prompt(
+            &PromptRequest {
+                study_level: "Master 1".to_string(),
+                base_prompt: reloaded.gemini_base_prompt.clone(),
+                actions: vec![PromptAction::Summary],
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(resp
+            .prompt
+            .starts_with("Coach Master 1 ultra concis en français."));
+
+        // Vérifier création et suppression de mémos vocaux (.wav et .webm)
+        let wav_path = storage.assets_dir.join("memo-test.wav");
+        let webm_path = storage.assets_dir.join("memo-test.webm");
+        fs::write(&wav_path, b"RIFFDATA").unwrap();
+        fs::write(&webm_path, b"WEBMDATA").unwrap();
+        assert!(storage.delete_asset("memo-test.wav").unwrap());
+        assert!(storage.delete_asset("memo-test.webm").unwrap());
+        assert!(!wav_path.exists());
+        assert!(!webm_path.exists());
     }
 }

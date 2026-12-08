@@ -2,6 +2,8 @@ use crate::models::{
     DetailLevel, NoteDetail, PromptAction, PromptRequest, PromptResponse, PromptSourceInfo,
 };
 
+pub const DEFAULT_GEMINI_BASE_PROMPT: &str = "Tu es un tuteur pédagogique expert pour un étudiant de niveau {niveau}.\nRéponds en français, de manière claire, structurée et directement exploitable.\nUtilise le format Markdown : titres hiérarchiques (##, ###), listes, blocs de code avec langage précisé, et formules mathématiques en LaTeX ($...$ en ligne, $$...$$ en bloc).";
+
 fn detail_instruction(level: DetailLevel) -> &'static str {
     match level {
         DetailLevel::Concis => {
@@ -88,17 +90,14 @@ pub fn build_prompt(request: &PromptRequest, notes: &[NoteDetail]) -> PromptResp
     let mut lines: Vec<String> = Vec::new();
 
     // 1. Rôle et cadre général (clair et direct pour Hydrogen Low)
-    lines.push(format!(
-        "Tu es un tuteur pédagogique expert pour un étudiant de niveau {}.",
-        request.study_level
-    ));
-    lines.push(
-        "Réponds en français, de manière claire, structurée et directement exploitable.".to_string(),
-    );
+    let base_tpl = if request.base_prompt.trim().is_empty() {
+        DEFAULT_GEMINI_BASE_PROMPT
+    } else {
+        request.base_prompt.trim()
+    };
+    let resolved_base = base_tpl.replace("{niveau}", &request.study_level);
+    lines.push(resolved_base);
     lines.push(detail_instruction(request.detail_level).to_string());
-    lines.push(
-        "Utilise le format Markdown : titres hiérarchiques (##, ###), listes, blocs de code avec langage précisé, et formules mathématiques en LaTeX ($...$ en ligne, $$...$$ en bloc).".to_string(),
-    );
 
     if request.strict_course_only {
         lines.push(

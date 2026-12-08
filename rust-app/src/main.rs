@@ -25,7 +25,9 @@ use cahier_core::models::{
     AppSettings, DeckType, DetailLevel, NoteCreate, NoteDetail, NoteKind, NoteMeta, NoteUpdate,
     PromptAction, PromptRequest, RevisionDeck,
 };
-use cahier_core::prompt_builder::{build_document_conversion_prompt, build_prompt};
+use cahier_core::prompt_builder::{
+    build_document_conversion_prompt, build_prompt, DEFAULT_GEMINI_BASE_PROMPT,
+};
 use cahier_core::srs::{
     export_deck_anki_apkg, export_deck_anki_csv, format_interval_label, preview_next_interval_days,
     sm2_review,
@@ -901,7 +903,7 @@ cached_regex!(rx_md_bold, r"\*\*(.+?)\*\*");
 cached_regex!(rx_md_italic, r"\*([^*\n]+?)\*");
 cached_regex!(rx_md_code, r"`([^`\n]+?)`");
 cached_regex!(rx_preview_img, r"^!\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?i:png|jpg|jpeg|webp|svg))(?:\?[^)]*)?\)$");
-cached_regex!(rx_preview_audio, r"^\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?i:wav|ogg|mp3|m4a))(?:\?[^)]*)?\)$");
+cached_regex!(rx_preview_audio, r"^\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?i:wav|ogg|mp3|m4a|webm))(?:\?[^)]*)?\)$");
 cached_regex!(rx_preview_chk, r"^[-*+]\s+\[([ xX])\]\s+(.*)$");
 cached_regex!(rx_preview_ord_list, r"^(\d+\.)\s+(.*)$");
 cached_regex!(rx_preview_hr, r"^(?:-{3,}|\*{3,}|_{3,})$");
@@ -2909,6 +2911,35 @@ fn persist_ui_settings(ui: &AppWindow, st: &mut AppState) {
     st.settings.reading_width = ui.get_reading_width().clamp(580, 1200) as u32;
     st.settings.high_contrast = ui.get_high_contrast();
     st.settings.dyslexia_mode = ui.get_dyslexia_mode();
+    let raw_prompt = ui.get_gemini_base_prompt().to_string();
+    let trimmed_prompt = raw_prompt.trim();
+    st.settings.gemini_base_prompt = if trimmed_prompt.is_empty()
+        || trimmed_prompt == DEFAULT_GEMINI_BASE_PROMPT.trim()
+    {
+        String::new()
+    } else {
+        trimmed_prompt.to_string()
+    };
+    let prev_work_mins = st.settings.pomodoro_work_mins.clamp(1, 120);
+    let prev_break_mins = st.settings.pomodoro_break_mins.clamp(1, 60);
+    let work_mins = ui.get_pomodoro_work_mins().clamp(1, 120) as u32;
+    let break_mins = ui.get_pomodoro_break_mins().clamp(1, 60) as u32;
+    st.settings.pomodoro_work_mins = work_mins;
+    st.settings.pomodoro_break_mins = break_mins;
+    st.settings.default_flashcards_count = ui.get_default_flashcards_count().clamp(1, 50) as u32;
+    st.settings.default_qcm_count = ui.get_default_qcm_count().clamp(1, 50) as u32;
+    if !st.pomodoro_running {
+        if !st.pomodoro_is_break && work_mins != prev_work_mins {
+            st.pomodoro_remaining_secs = work_mins * 60;
+            ui.set_pomodoro_display(format_mm_ss(st.pomodoro_remaining_secs).into());
+        } else if st.pomodoro_is_break && break_mins != prev_break_mins {
+            st.pomodoro_remaining_secs = break_mins * 60;
+            ui.set_pomodoro_display(format_mm_ss(st.pomodoro_remaining_secs).into());
+        }
+        ui.set_pomodoro_can_reset(
+            st.pomodoro_is_break || st.pomodoro_remaining_secs != work_mins * 60,
+        );
+    }
     let _ = st.storage.save_settings(&st.settings);
 }
 
@@ -2928,7 +2959,7 @@ fn sync_command_palette(ui: &AppWindow, st: &AppState, query: &str) {
         ("cmd:import_local", "Importer un PDF / DOCX local", "Extraire le texte directement en Markdown", "Import", ""),
         ("cmd:backup", "Sauvegarde & Sync (.zip / Cloud / Git)", "Exporter une archive complète ou synchroniser", "Système", ""),
         ("cmd:trash", "Ouvrir la Corbeille locale", "Restaurer des cours ou matières supprimés", "Système", ""),
-        ("cmd:prefs", "Préférences Typographie & Accessibilité", "Taille police, largeur lecture, contraste, dyslexie", "Apparence", ""),
+        ("cmd:prefs", "Paramètres (Gemini, Apparence, Pomodoro)", "Prompt de base Gemini, police, thème, minuteur", "Système", ""),
         ("cmd:export_pdf", "Exporter le cours en PDF", "Enregistrer dans le dossier d'export", "Export", ""),
         ("cmd:export_docx", "Exporter le cours en Word (.docx)", "Enregistrer dans le dossier d'export", "Export", ""),
         ("cmd:export_dir", "Choisir le dossier d'export", "Modifier la destination des exports (défaut ~/Downloads)", "Export", ""),
@@ -3076,7 +3107,7 @@ fn main() -> Result<(), slint::PlatformError> {
         draw_zoom_pct: 100,
         settings: settings.clone(),
         dirty_note: false,
-        pomodoro_remaining_secs: 25 * 60,
+        pomodoro_remaining_secs: settings.pomodoro_work_mins.clamp(1, 120) * 60,
         pomodoro_running: false,
         pomodoro_is_break: false,
         pinned_note_ids: settings.pinned_note_ids.clone(),
@@ -3116,9 +3147,21 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.set_sidebar_collapsed(settings.sidebar_collapsed);
     ui.set_show_outline_panel(settings.show_outline);
+    let init_work_mins = settings.pomodoro_work_mins.clamp(1, 120);
+    let init_break_mins = settings.pomodoro_break_mins.clamp(1, 60);
+    ui.set_pomodoro_work_mins(init_work_mins as i32);
+    ui.set_pomodoro_break_mins(init_break_mins as i32);
+    ui.set_default_flashcards_count(settings.default_flashcards_count.clamp(1, 50) as i32);
+    ui.set_default_qcm_count(settings.default_qcm_count.clamp(1, 50) as i32);
+    ui.set_gemini_base_prompt(if settings.gemini_base_prompt.trim().is_empty() {
+        DEFAULT_GEMINI_BASE_PROMPT.into()
+    } else {
+        settings.gemini_base_prompt.as_str().into()
+    });
     ui.set_focus_mode(settings.focus_mode);
     ui.set_pomodoro_sessions(settings.pomodoro_sessions as i32);
-    ui.set_pomodoro_display(format_mm_ss(25 * 60).into());
+    ui.set_pomodoro_display(format_mm_ss(init_work_mins * 60).into());
+    ui.set_pomodoro_can_reset(false);
     ui.set_grammar_lang_index(if settings.grammar_lang == "en" { 1 } else { 0 });
     ui.set_symbols_latex_mode(settings.symbol_mode == "latex");
     ui.set_symbols_category_index(match settings.symbol_cat.as_str() {
@@ -3283,7 +3326,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Minuteur Pomodoro (25:00 Focus / 05:00 Pause)
+    // Minuteur Pomodoro (Focus / Pause configurables)
     {
         let ui_w = ui.as_weak();
         let st_c = state.clone();
@@ -3291,12 +3334,17 @@ fn main() -> Result<(), slint::PlatformError> {
         let tt = toast_timer.clone();
         ui.on_pomodoro_toggle_requested(move || {
             let Some(u) = ui_w.upgrade() else { return };
-            let running = {
+            let (running, can_reset) = {
                 let mut st = st_c.borrow_mut();
                 st.pomodoro_running = !st.pomodoro_running;
-                st.pomodoro_running
+                let work_secs = st.settings.pomodoro_work_mins.clamp(1, 120) * 60;
+                (
+                    st.pomodoro_running,
+                    st.pomodoro_running || st.pomodoro_is_break || st.pomodoro_remaining_secs != work_secs,
+                )
             };
             u.set_pomodoro_running(running);
+            u.set_pomodoro_can_reset(can_reset);
             if running {
                 let ui_w2 = ui_w.clone();
                 let st_c2 = st_c.clone();
@@ -3310,10 +3358,12 @@ fn main() -> Result<(), slint::PlatformError> {
                     if st.pomodoro_remaining_secs > 0 {
                         st.pomodoro_remaining_secs -= 1;
                     }
+                    let work_mins = st.settings.pomodoro_work_mins.clamp(1, 120);
+                    let break_mins = st.settings.pomodoro_break_mins.clamp(1, 60);
                     if st.pomodoro_remaining_secs == 0 {
                         if !st.pomodoro_is_break {
                             st.pomodoro_is_break = true;
-                            st.pomodoro_remaining_secs = 5 * 60;
+                            st.pomodoro_remaining_secs = break_mins * 60;
                             st.settings.pomodoro_sessions += 1;
                             let _ = st.storage.save_settings(&st.settings);
                             let subj = st
@@ -3321,18 +3371,23 @@ fn main() -> Result<(), slint::PlatformError> {
                                 .as_ref()
                                 .map(|n| n.subject.clone())
                                 .unwrap_or_else(|| "Général".to_string());
-                            let _ = st.storage.record_study_session(&subj, 25 * 60);
+                            let _ = st.storage.record_study_session(&subj, work_mins * 60);
                             u2.set_pomodoro_sessions(st.settings.pomodoro_sessions as i32);
                             u2.set_pomodoro_is_break(true);
                             sync_sidebar_and_subjects(&u2, &mut st);
-                            show_toast(&u2, &tt2, "Session Focus terminée ! 5 min de pause.");
+                            show_toast(
+                                &u2,
+                                &tt2,
+                                &format!("Session Focus terminée ! {break_mins} min de pause."),
+                            );
                         } else {
                             st.pomodoro_is_break = false;
-                            st.pomodoro_remaining_secs = 25 * 60;
+                            st.pomodoro_remaining_secs = work_mins * 60;
                             u2.set_pomodoro_is_break(false);
                             show_toast(&u2, &tt2, "Pause terminée ! Prêt pour une nouvelle session.");
                         }
                     }
+                    u2.set_pomodoro_can_reset(true);
                     u2.set_pomodoro_display(format_mm_ss(st.pomodoro_remaining_secs).into());
                 });
             } else {
@@ -3348,12 +3403,14 @@ fn main() -> Result<(), slint::PlatformError> {
             pt.stop();
             let Some(u) = ui_w.upgrade() else { return };
             let mut st = st_c.borrow_mut();
+            let work_secs = st.settings.pomodoro_work_mins.clamp(1, 120) * 60;
             st.pomodoro_running = false;
             st.pomodoro_is_break = false;
-            st.pomodoro_remaining_secs = 25 * 60;
+            st.pomodoro_remaining_secs = work_secs;
             u.set_pomodoro_running(false);
             u.set_pomodoro_is_break(false);
-            u.set_pomodoro_display(format_mm_ss(25 * 60).into());
+            u.set_pomodoro_can_reset(false);
+            u.set_pomodoro_display(format_mm_ss(work_secs).into());
         });
     }
 
@@ -3760,7 +3817,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut content = u.get_note_content().to_string();
             content.push_str(&to_insert);
             u.set_note_content(content.into());
-            save_current_note(&u, &mut st_c.borrow_mut());
+            let mut st = st_c.borrow_mut();
+            sync_preview(&u, &st);
+            save_current_note(&u, &mut st);
         });
     }
 
@@ -4121,7 +4180,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 detail_level: detail,
                 study_level: u.get_ai_level().to_string(),
                 strict_course_only: u.get_ai_strict_only(),
-                ..Default::default()
+                flashcards_count: st.settings.default_flashcards_count.clamp(1, 50) as usize,
+                qcm_count: st.settings.default_qcm_count.clamp(1, 50) as usize,
+                base_prompt: st.settings.gemini_base_prompt.clone(),
             };
             let resp = build_prompt(&req, &notes);
             u.set_generated_prompt(resp.prompt.as_str().into());
@@ -5251,6 +5312,27 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         let st_c = state.clone();
         let tt = toast_timer.clone();
+        ui.on_delete_audio_requested(move |fname| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut st = st_c.borrow_mut();
+            let fname_str = fname.to_string();
+            let _ = st.storage.delete_asset(&fname_str);
+            let escaped = regex::escape(&fname_str);
+            let pat = format!(r"\n?\[[^\]]*\]\(/api/assets/{escaped}(?:\?[^)]*)?\)\n?");
+            if let Ok(re) = Regex::new(&pat) {
+                let content = u.get_note_content().to_string();
+                let cleaned = re.replace_all(&content, "\n").to_string();
+                u.set_note_content(cleaned.into());
+            }
+            sync_preview(&u, &st);
+            save_current_note(&u, &mut st);
+            show_toast(&u, &tt, "Mémo vocal supprimé.");
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
         ui.on_import_local_doc_requested(move || {
             let Some(u) = ui_w.upgrade() else { return };
             let Some(path) = rfd::FileDialog::new()
@@ -5505,9 +5587,47 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let ui_w = ui.as_weak();
+        let st_c = state.clone();
         ui.on_open_prefs_requested(move || {
             if let Some(u) = ui_w.upgrade() {
+                let st = st_c.borrow();
+                u.set_gemini_base_prompt(if st.settings.gemini_base_prompt.trim().is_empty() {
+                    DEFAULT_GEMINI_BASE_PROMPT.into()
+                } else {
+                    st.settings.gemini_base_prompt.as_str().into()
+                });
+                u.set_pomodoro_work_mins(st.settings.pomodoro_work_mins.clamp(1, 120) as i32);
+                u.set_pomodoro_break_mins(st.settings.pomodoro_break_mins.clamp(1, 60) as i32);
+                u.set_default_flashcards_count(
+                    st.settings.default_flashcards_count.clamp(1, 50) as i32,
+                );
+                u.set_default_qcm_count(st.settings.default_qcm_count.clamp(1, 50) as i32);
                 u.set_show_prefs_modal(true);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_reset_gemini_prompt_requested(move || {
+            if let Some(u) = ui_w.upgrade() {
+                u.set_gemini_base_prompt(DEFAULT_GEMINI_BASE_PROMPT.into());
+                let mut st = st_c.borrow_mut();
+                st.settings.gemini_base_prompt.clear();
+                let _ = st.storage.save_settings(&st.settings);
+                show_toast(&u, &tt, "Prompt Gemini réinitialisé par défaut.");
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_save_settings_requested(move || {
+            if let Some(u) = ui_w.upgrade() {
+                persist_ui_settings(&u, &mut st_c.borrow_mut());
+                show_toast(&u, &tt, "Paramètres enregistrés.");
             }
         });
     }

@@ -267,6 +267,7 @@ pub struct PromptRequest {
     pub strict_course_only: bool,
     pub flashcards_count: usize,
     pub qcm_count: usize,
+    pub base_prompt: String,
 }
 
 impl Default for PromptRequest {
@@ -282,6 +283,7 @@ impl Default for PromptRequest {
             strict_course_only: false,
             flashcards_count: 8,
             qcm_count: 6,
+            base_prompt: String::new(),
         }
     }
 }
@@ -366,6 +368,11 @@ pub struct AppSettings {
     pub reading_width: u32,
     pub high_contrast: bool,
     pub dyslexia_mode: bool,
+    pub gemini_base_prompt: String,
+    pub pomodoro_work_mins: u32,
+    pub pomodoro_break_mins: u32,
+    pub default_flashcards_count: u32,
+    pub default_qcm_count: u32,
 }
 
 impl Default for AppSettings {
@@ -397,6 +404,11 @@ impl Default for AppSettings {
             reading_width: 820,
             high_contrast: false,
             dyslexia_mode: false,
+            gemini_base_prompt: String::new(),
+            pomodoro_work_mins: 25,
+            pomodoro_break_mins: 5,
+            default_flashcards_count: 8,
+            default_qcm_count: 6,
         }
     }
 }
