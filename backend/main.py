@@ -54,7 +54,12 @@ from backend.models import (
     WikilinkItem,
     ZipImportRequest,
 )
-from backend.prompt_builder import build_document_conversion_prompt, build_prompt
+from backend.prompt_builder import (
+    DEFAULT_GEMINI_BASE_PROMPT,
+    PROMPT_PRESETS,
+    build_document_conversion_prompt,
+    build_prompt,
+)
 from backend.storage import Storage, extract_wikilinks, sm2_review
 
 
@@ -256,9 +261,12 @@ def create_app(storage: Storage | None = None) -> FastAPI:
                 notes.append(note)
         effective_payload = payload
         if not (payload.base_prompt or "").strip():
-            saved_base = (st.get_settings() or {}).get("gemini_base_prompt", "") or ""
-            if saved_base.strip():
-                effective_payload = payload.model_copy(update={"base_prompt": saved_base})
+            s = st.get_settings() or {}
+            saved_base = (s.get("gemini_base_prompt", "") or "").strip()
+            if not saved_base:
+                preset_id = s.get("gemini_prompt_preset", "examen") or "examen"
+                saved_base = PROMPT_PRESETS.get(preset_id, DEFAULT_GEMINI_BASE_PROMPT)
+            effective_payload = payload.model_copy(update={"base_prompt": saved_base})
         return build_prompt(effective_payload, notes)
 
     @app.get("/api/prompts/convert-document", response_model=PromptResponse)

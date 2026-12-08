@@ -156,6 +156,7 @@ class AppSettings(BaseModel):
     reading_width: int = Field(default=820, ge=480, le=1400)
     high_contrast: bool = False
     dyslexia_mode: bool = False
+    gemini_prompt_preset: str = "examen"
     gemini_base_prompt: str = ""
     pomodoro_work_mins: int = Field(default=25, ge=1, le=120)
     pomodoro_break_mins: int = Field(default=5, ge=1, le=60)

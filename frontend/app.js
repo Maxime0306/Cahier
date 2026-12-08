@@ -140,6 +140,9 @@
     if (s.symbol_mode) {
       $$(".sym-mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === s.symbol_mode));
     }
+    const activePreset = (s.gemini_base_prompt || "").trim() ? "custom" : s.gemini_prompt_preset || "examen";
+    if ($("#ai-preset")) $("#ai-preset").value = activePreset;
+    $$(".gemini-preset-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === activePreset));
   }
 
   async function persistSettings() {
@@ -1548,10 +1551,33 @@
       persistSettings();
     };
     // Paramètres (Gemini, Apparence, Pomodoro & Éditeur)
+    const detectGeminiPresetId = (text) => {
+      const t = (text || "").trim();
+      const presets = Store.GEMINI_PROMPT_PRESETS || {};
+      if (!t || t === (presets.examen || "").trim()) return "examen";
+      for (const [id, val] of Object.entries(presets)) {
+        if (t === (val || "").trim()) return id;
+      }
+      return "custom";
+    };
+    const resolveEffectiveBasePrompt = (s) => {
+      const custom = (s.gemini_base_prompt || "").trim();
+      if (custom) return custom;
+      const presets = Store.GEMINI_PROMPT_PRESETS || {};
+      return presets[s.gemini_prompt_preset || "examen"] || Store.DEFAULT_GEMINI_BASE_PROMPT || "";
+    };
+    const syncPresetButtonsUi = (presetId) => {
+      $$(".gemini-preset-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === presetId));
+      if ($("#ai-preset")) $("#ai-preset").value = presetId;
+    };
     const openPrefsModal = () => {
       const s = state.settings;
-      const defaultPrompt = Store.DEFAULT_GEMINI_BASE_PROMPT || "";
-      $("#pref-gemini-base-prompt").value = (s.gemini_base_prompt || "").trim() || defaultPrompt;
+      const effPrompt = resolveEffectiveBasePrompt(s);
+      const presetId = (s.gemini_base_prompt || "").trim()
+        ? detectGeminiPresetId(s.gemini_base_prompt)
+        : s.gemini_prompt_preset || "examen";
+      $("#pref-gemini-base-prompt").value = effPrompt;
+      syncPresetButtonsUi(presetId);
       $("#pref-ai-level").value = s.ai_level || "BUT / Licence";
       $("#pref-ai-detail").value = s.ai_detail || "standard";
       $("#pref-flashcards-count").value = s.default_flashcards_count || 8;
@@ -1571,9 +1597,10 @@
       $("#prefs-modal").classList.remove("hidden");
     };
     const savePrefsFromModal = async (closeModal = true) => {
-      const defaultPrompt = (Store.DEFAULT_GEMINI_BASE_PROMPT || "").trim();
       const rawPrompt = ($("#pref-gemini-base-prompt").value || "").trim();
-      state.settings.gemini_base_prompt = !rawPrompt || rawPrompt === defaultPrompt ? "" : rawPrompt;
+      const detected = detectGeminiPresetId(rawPrompt);
+      state.settings.gemini_prompt_preset = detected;
+      state.settings.gemini_base_prompt = detected === "custom" ? rawPrompt : "";
       state.settings.ai_level = $("#pref-ai-level").value.trim() || "BUT / Licence";
       state.settings.ai_detail = $("#pref-ai-detail").value || "standard";
       state.settings.default_flashcards_count = Math.max(1, Math.min(50, Number($("#pref-flashcards-count").value) || 8));
@@ -1640,10 +1667,35 @@
     $("#btn-save-prefs").onclick = () => savePrefsFromModal(true);
     $("#btn-reset-gemini-prompt").onclick = async () => {
       $("#pref-gemini-base-prompt").value = Store.DEFAULT_GEMINI_BASE_PROMPT || "";
+      state.settings.gemini_prompt_preset = "examen";
       state.settings.gemini_base_prompt = "";
+      syncPresetButtonsUi("examen");
       await persistSettings();
-      showToast("Prompt Gemini réinitialisé par défaut.");
+      showToast("Prompt Gemini réinitialisé (Examen & Points clés).");
     };
+    $$(".gemini-preset-btn").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.preset;
+        const text = (Store.GEMINI_PROMPT_PRESETS && Store.GEMINI_PROMPT_PRESETS[id]) || Store.DEFAULT_GEMINI_BASE_PROMPT || "";
+        $("#pref-gemini-base-prompt").value = text;
+        state.settings.gemini_prompt_preset = id;
+        state.settings.gemini_base_prompt = "";
+        syncPresetButtonsUi(id);
+        await persistSettings();
+        showToast(`Profil Gemini activé : ${btn.textContent}.`);
+      };
+    });
+    if ($("#ai-preset")) {
+      $("#ai-preset").onchange = async (e) => {
+        const id = e.target.value;
+        if (id !== "custom") {
+          state.settings.gemini_prompt_preset = id;
+          state.settings.gemini_base_prompt = "";
+          syncPresetButtonsUi(id);
+          await persistSettings();
+        }
+      };
+    }
     $("#pref-theme").onchange = (e) => {
       state.settings.theme = e.target.value;
       applySettingsToDom(state.settings);
@@ -1822,7 +1874,7 @@
         strict_course_only: $("#ai-strict-only").checked,
         flashcards_count: state.settings.default_flashcards_count || 8,
         qcm_count: state.settings.default_qcm_count || 6,
-        base_prompt: state.settings.gemini_base_prompt || "",
+        base_prompt: resolveEffectiveBasePrompt(state.settings),
       });
       $("#generated-prompt").value = resp.prompt;
       $("#prompt-stats").textContent = `${resp.char_count} car. · ~${resp.estimated_tokens} tok.`;

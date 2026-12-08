@@ -26,7 +26,8 @@ use cahier_core::models::{
     PromptAction, PromptRequest, RevisionDeck,
 };
 use cahier_core::prompt_builder::{
-    build_document_conversion_prompt, build_prompt, DEFAULT_GEMINI_BASE_PROMPT,
+    build_document_conversion_prompt, build_prompt, detect_preset_id, prompt_preset_by_id,
+    DEFAULT_GEMINI_BASE_PROMPT,
 };
 use cahier_core::srs::{
     export_deck_anki_apkg, export_deck_anki_csv, format_interval_label, preview_next_interval_days,
@@ -2859,6 +2860,33 @@ fn save_current_note(ui: &AppWindow, st: &mut AppState) {
     }
 }
 
+fn preset_index_to_id(idx: i32) -> &'static str {
+    match idx {
+        1 => "pedagogique",
+        2 => "synthetique",
+        3 => "academique",
+        _ => "examen",
+    }
+}
+
+fn preset_id_to_index(id: &str) -> i32 {
+    match id {
+        "pedagogique" => 1,
+        "synthetique" => 2,
+        "academique" => 3,
+        "custom" => 4,
+        _ => 0,
+    }
+}
+
+fn effective_base_prompt(settings: &AppSettings) -> String {
+    if !settings.gemini_base_prompt.trim().is_empty() {
+        settings.gemini_base_prompt.clone()
+    } else {
+        prompt_preset_by_id(&settings.gemini_prompt_preset).to_string()
+    }
+}
+
 fn persist_ui_settings(ui: &AppWindow, st: &mut AppState) {
     st.settings.theme = mode_to_theme_name(ui.get_theme_mode()).to_string();
     st.settings.view_mode = match ui.get_view_mode() {
@@ -2913,13 +2941,14 @@ fn persist_ui_settings(ui: &AppWindow, st: &mut AppState) {
     st.settings.dyslexia_mode = ui.get_dyslexia_mode();
     let raw_prompt = ui.get_gemini_base_prompt().to_string();
     let trimmed_prompt = raw_prompt.trim();
-    st.settings.gemini_base_prompt = if trimmed_prompt.is_empty()
-        || trimmed_prompt == DEFAULT_GEMINI_BASE_PROMPT.trim()
-    {
-        String::new()
-    } else {
+    let detected = detect_preset_id(trimmed_prompt);
+    st.settings.gemini_prompt_preset = detected.to_string();
+    st.settings.gemini_base_prompt = if detected == "custom" {
         trimmed_prompt.to_string()
+    } else {
+        String::new()
     };
+    ui.set_gemini_preset_index(preset_id_to_index(detected));
     let prev_work_mins = st.settings.pomodoro_work_mins.clamp(1, 120);
     let prev_break_mins = st.settings.pomodoro_break_mins.clamp(1, 60);
     let work_mins = ui.get_pomodoro_work_mins().clamp(1, 120) as u32;
@@ -3153,11 +3182,14 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_pomodoro_break_mins(init_break_mins as i32);
     ui.set_default_flashcards_count(settings.default_flashcards_count.clamp(1, 50) as i32);
     ui.set_default_qcm_count(settings.default_qcm_count.clamp(1, 50) as i32);
-    ui.set_gemini_base_prompt(if settings.gemini_base_prompt.trim().is_empty() {
-        DEFAULT_GEMINI_BASE_PROMPT.into()
+    let init_prompt = effective_base_prompt(&settings);
+    let init_preset_id = if !settings.gemini_base_prompt.trim().is_empty() {
+        detect_preset_id(&settings.gemini_base_prompt)
     } else {
-        settings.gemini_base_prompt.as_str().into()
-    });
+        settings.gemini_prompt_preset.as_str()
+    };
+    ui.set_gemini_preset_index(preset_id_to_index(init_preset_id));
+    ui.set_gemini_base_prompt(init_prompt.into());
     ui.set_focus_mode(settings.focus_mode);
     ui.set_pomodoro_sessions(settings.pomodoro_sessions as i32);
     ui.set_pomodoro_display(format_mm_ss(init_work_mins * 60).into());
@@ -4182,7 +4214,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 strict_course_only: u.get_ai_strict_only(),
                 flashcards_count: st.settings.default_flashcards_count.clamp(1, 50) as usize,
                 qcm_count: st.settings.default_qcm_count.clamp(1, 50) as usize,
-                base_prompt: st.settings.gemini_base_prompt.clone(),
+                base_prompt: effective_base_prompt(&st.settings),
             };
             let resp = build_prompt(&req, &notes);
             u.set_generated_prompt(resp.prompt.as_str().into());
@@ -5591,11 +5623,14 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_open_prefs_requested(move || {
             if let Some(u) = ui_w.upgrade() {
                 let st = st_c.borrow();
-                u.set_gemini_base_prompt(if st.settings.gemini_base_prompt.trim().is_empty() {
-                    DEFAULT_GEMINI_BASE_PROMPT.into()
+                let eff = effective_base_prompt(&st.settings);
+                let pid = if !st.settings.gemini_base_prompt.trim().is_empty() {
+                    detect_preset_id(&st.settings.gemini_base_prompt)
                 } else {
-                    st.settings.gemini_base_prompt.as_str().into()
-                });
+                    st.settings.gemini_prompt_preset.as_str()
+                };
+                u.set_gemini_preset_index(preset_id_to_index(pid));
+                u.set_gemini_base_prompt(eff.into());
                 u.set_pomodoro_work_mins(st.settings.pomodoro_work_mins.clamp(1, 120) as i32);
                 u.set_pomodoro_break_mins(st.settings.pomodoro_break_mins.clamp(1, 60) as i32);
                 u.set_default_flashcards_count(
@@ -5610,13 +5645,39 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         let st_c = state.clone();
         let tt = toast_timer.clone();
-        ui.on_reset_gemini_prompt_requested(move || {
+        ui.on_select_gemini_preset_requested(move |idx| {
             if let Some(u) = ui_w.upgrade() {
-                u.set_gemini_base_prompt(DEFAULT_GEMINI_BASE_PROMPT.into());
+                let id = preset_index_to_id(idx);
+                let text = prompt_preset_by_id(id);
+                u.set_gemini_preset_index(preset_id_to_index(id));
+                u.set_gemini_base_prompt(text.into());
                 let mut st = st_c.borrow_mut();
+                st.settings.gemini_prompt_preset = id.to_string();
                 st.settings.gemini_base_prompt.clear();
                 let _ = st.storage.save_settings(&st.settings);
-                show_toast(&u, &tt, "Prompt Gemini réinitialisé par défaut.");
+                let label = match id {
+                    "pedagogique" => "Pédagogique & Intuitif",
+                    "synthetique" => "Fiche Mémo (Synthétique)",
+                    "academique" => "Académique & Rigoureux",
+                    _ => "Examen & Points clés",
+                };
+                show_toast(&u, &tt, &format!("Profil Gemini activé : {label}."));
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let st_c = state.clone();
+        let tt = toast_timer.clone();
+        ui.on_reset_gemini_prompt_requested(move || {
+            if let Some(u) = ui_w.upgrade() {
+                u.set_gemini_preset_index(0);
+                u.set_gemini_base_prompt(DEFAULT_GEMINI_BASE_PROMPT.into());
+                let mut st = st_c.borrow_mut();
+                st.settings.gemini_prompt_preset = "examen".to_string();
+                st.settings.gemini_base_prompt.clear();
+                let _ = st.storage.save_settings(&st.settings);
+                show_toast(&u, &tt, "Prompt Gemini réinitialisé (Examen & Points clés).");
             }
         });
     }

@@ -199,10 +199,12 @@ export component AppWindow inherits Window {
     in-out property <bool> show_prefs_modal: false;
     in-out property <bool> show_save_status_dummy: false;
     in-out property <string> gemini_base_prompt: "";
+    in-out property <int> gemini_preset_index: 0; // 0: Examen, 1: Pédagogique, 2: Mémo, 3: Académique, 4: Personnalisé
     in-out property <int> pomodoro_work_mins: 25;
     in-out property <int> pomodoro_break_mins: 5;
     in-out property <int> default_flashcards_count: 8;
     in-out property <int> default_qcm_count: 6;
+    callback select_gemini_preset_requested(int);
     callback reset_gemini_prompt_requested();
     callback save_settings_requested();
 
@@ -2573,6 +2575,32 @@ export component AppWindow inherits Window {
 
                         CheckBox { text: "Répondre uniquement à partir de mes cours"; checked <=> root.ai_strict_only; }
 
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+                            Text {
+                                text: root.gemini_preset_index == 4 ? "Style (Perso) :" : "Style de prompt :";
+                                font-size: 12px;
+                                color: root.t.text_secondary;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 9px;
+                                background: root.t.surface;
+                                border-width: 1px;
+                                border-color: root.t.border;
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    spacing: 2px;
+                                    AppleSegment { label: "Examen"; active: root.gemini_preset_index == 0; theme: root.t; clicked => { root.select_gemini_preset_requested(0); } }
+                                    AppleSegment { label: "Pédago"; active: root.gemini_preset_index == 1; theme: root.t; clicked => { root.select_gemini_preset_requested(1); } }
+                                    AppleSegment { label: "Mémo"; active: root.gemini_preset_index == 2; theme: root.t; clicked => { root.select_gemini_preset_requested(2); } }
+                                    AppleSegment { label: "Académique"; active: root.gemini_preset_index == 3; theme: root.t; clicked => { root.select_gemini_preset_requested(3); } }
+                                }
+                            }
+                        }
+
                         // UNIQUE BOUTON PRIMARY DE L'ONGLET 0
                         AppleBtn {
                             label: "Générer le prompt";
@@ -3688,6 +3716,31 @@ export component AppWindow inherits Window {
                                         clicked => { root.reset_gemini_prompt_requested(); }
                                     }
                                 }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.gemini_preset_index == 4 ? "Profil (Personnalisé) :" : "Profil optimisé :";
+                                        font-size: 12.5px;
+                                        color: root.t.text;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 9px;
+                                        background: root.t.bg;
+                                        border-width: 1px;
+                                        border-color: root.t.border;
+                                        HorizontalLayout {
+                                            padding: 2px;
+                                            spacing: 2px;
+                                            AppleSegment { label: "Examen"; active: root.gemini_preset_index == 0; theme: root.t; clicked => { root.select_gemini_preset_requested(0); } }
+                                            AppleSegment { label: "Pédagogique"; active: root.gemini_preset_index == 1; theme: root.t; clicked => { root.select_gemini_preset_requested(1); } }
+                                            AppleSegment { label: "Mémo"; active: root.gemini_preset_index == 2; theme: root.t; clicked => { root.select_gemini_preset_requested(2); } }
+                                            AppleSegment { label: "Académique"; active: root.gemini_preset_index == 3; theme: root.t; clicked => { root.select_gemini_preset_requested(3); } }
+                                        }
+                                    }
+                                }
                                 Text {
                                     text: "Utilisé au début de chaque prompt Gemini. La balise {niveau} est remplacée automatiquement par votre niveau d'études.";
                                     font-size: 11.5px;
@@ -3695,8 +3748,8 @@ export component AppWindow inherits Window {
                                     wrap: word-wrap;
                                 }
                                 TextEdit {
-                                    height: 116px;
-                                    font-size: 12.5px;
+                                    height: 150px;
+                                    font-size: 12px;
                                     text <=> root.gemini_base_prompt;
                                     wrap: word-wrap;
                                 }
