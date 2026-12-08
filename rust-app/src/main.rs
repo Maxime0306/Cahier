@@ -900,27 +900,35 @@ cached_regex!(rx_md_inline_math, r"\$([^$\n]+?)\$");
 cached_regex!(rx_md_bold, r"\*\*(.+?)\*\*");
 cached_regex!(rx_md_italic, r"\*([^*\n]+?)\*");
 cached_regex!(rx_md_code, r"`([^`\n]+?)`");
-cached_regex!(rx_preview_img, r"^!\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp|svg))(?:\?[^)]*)?\)$");
-cached_regex!(rx_preview_audio, r"^\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:wav|ogg|mp3|m4a))(?:\?[^)]*)?\)$");
+cached_regex!(rx_preview_img, r"^!\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?i:png|jpg|jpeg|webp|svg))(?:\?[^)]*)?\)$");
+cached_regex!(rx_preview_audio, r"^\[([^\]]*)\]\(/api/assets/([a-zA-Z0-9._-]+\.(?i:wav|ogg|mp3|m4a))(?:\?[^)]*)?\)$");
 cached_regex!(rx_preview_chk, r"^[-*+]\s+\[([ xX])\]\s+(.*)$");
 cached_regex!(rx_preview_ord_list, r"^(\d+\.)\s+(.*)$");
 cached_regex!(rx_preview_hr, r"^(?:-{3,}|\*{3,}|_{3,})$");
 cached_regex!(rx_preview_tbl_sep, r"^\|[\s:\-|]+\|$");
 cached_regex!(rx_preview_callout, r"^\[!([A-Za-zÀ-ÖØ-öø-ÿ_]+)\]\s*(.*)$");
-cached_regex!(rx_schema_asset, r"!\[[^\]]*\]\(/api/assets/([a-zA-Z0-9._-]+\.(?:png|jpg|jpeg|webp))(?:\?[^)]*)?\)");
+cached_regex!(rx_schema_asset, r"!\[[^\]]*\]\(/api/assets/([a-zA-Z0-9._-]+\.(?i:png|jpg|jpeg|webp))(?:\?[^)]*)?\)");
 
-fn load_cached_slint_image(st: &AppState, filename: &str) -> SlintImage {
+fn load_cached_slint_image(st: &AppState, filename: &str) -> (SlintImage, u128) {
     let Some(path) = st.storage.get_asset_path(filename) else {
-        return SlintImage::default();
+        return (SlintImage::default(), 0);
     };
-    let mtime = fs::metadata(&path)
-        .and_then(|m| m.modified())
+    let meta = fs::metadata(&path).ok();
+    let mtime = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
         .unwrap_or(SystemTime::UNIX_EPOCH);
+    let file_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let stamp = mtime
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+        ^ (file_len as u128);
     {
         let cache = st.image_cache.borrow();
         if let Some((cached_mtime, img)) = cache.get(filename) {
             if *cached_mtime == mtime {
-                return img.clone();
+                return (img.clone(), stamp);
             }
         }
     }
@@ -930,7 +938,7 @@ fn load_cached_slint_image(st: &AppState, filename: &str) -> SlintImage {
         cache.clear();
     }
     cache.insert(filename.to_string(), (mtime, img.clone()));
-    img
+    (img, stamp)
 }
 
 fn highlight_code_cached(
@@ -1921,11 +1929,11 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
             continue;
         }
 
-        // Image schéma PNG
+        // Image schéma PNG / JPG / WEBP
         if let Some(caps) = img_re.captures(line) {
             let alt = caps.get(1).map(|m| m.as_str()).unwrap_or("Schéma");
             let filename = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            let img = load_cached_slint_image(st, filename);
+            let (img, stamp) = load_cached_slint_image(st, filename);
             let sz = img.size();
             let final_alt = if alt.is_empty() { "Schéma" } else { alt };
             schema_count += 1;
@@ -1934,7 +1942,7 @@ fn sync_preview_inner(ui: &AppWindow, st: &AppState, refresh_backlinks: bool) {
             blk.image = img;
             blk.image_filename = filename.into();
             blk.image_alt = final_alt.into();
-            new_hashes.push(hash_val(&("image", filename, final_alt, sz.width, sz.height)));
+            new_hashes.push(hash_val(&("image", filename, final_alt, sz.width, sz.height, stamp)));
             blocks.push(blk);
             i += 1;
             continue;
@@ -4746,6 +4754,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
             if let Some(existing) = st.draw_engine.editing_filename.clone() {
                 if st.storage.update_drawing_png(&existing, &png).unwrap_or(false) {
+                    st.image_cache.borrow_mut().remove(&existing);
                     let escaped = regex::escape(&existing);
                     let pat = format!(r"!\[[^\]]*\]\(/api/assets/{escaped}(?:\?[^)]*)?\)");
                     if let Ok(re) = Regex::new(&pat) {

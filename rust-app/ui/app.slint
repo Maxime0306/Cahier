@@ -2042,20 +2042,22 @@ export component AppWindow inherits Window {
                                                         }
 
                                                         Rectangle {
+                                                            height: blk.image.width > 0 ? 260px : 56px;
                                                             border-radius: 10px;
                                                             background: #ffffff;
                                                             border-width: 1px;
                                                             border-color: root.t.border;
                                                             clip: true;
                                                             if blk.image.width > 0 : Image {
-                                                                height: 240px;
+                                                                width: 100%;
+                                                                height: 100%;
                                                                 source: blk.image;
                                                                 image-fit: contain;
                                                             }
                                                             if blk.image.width <= 0 : HorizontalLayout {
-                                                                padding: 20px;
+                                                                padding: 16px;
                                                                 alignment: center;
-                                                                Text { text: "Image introuvable"; font-size: 12.5px; color: #6e6e73; }
+                                                                Text { text: "Image introuvable"; font-size: 12.5px; color: #6e6e73; vertical-alignment: center; }
                                                             }
                                                         }
                                                     }
