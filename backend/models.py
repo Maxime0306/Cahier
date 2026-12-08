@@ -1,5 +1,5 @@
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 NoteKind = Literal["cours", "fiche", "exercices", "autre"]
@@ -127,8 +127,10 @@ class DrawingUploadRequest(BaseModel):
 
 
 class AppSettings(BaseModel):
-    theme: Literal["light", "dark"] = "light"
-    view_mode: Literal["edit", "split", "preview"] = "edit"
+    model_config = ConfigDict(extra="ignore")
+
+    theme: Literal["light", "dark", "color"] = "light"
+    view_mode: Literal["edit", "split", "preview"] = "split"
     sidebar_collapsed: bool = False
     collapsed_subjects: list[str] = Field(default_factory=list)
     last_note_id: str | None = None
@@ -142,3 +144,95 @@ class AppSettings(BaseModel):
     draw_color: str = "#2f2f2f"
     draw_width: int = Field(default=4, ge=1, le=24)
     draw_grid: bool = True
+    show_outline: bool = False
+    focus_mode: bool = False
+    pomodoro_sessions: int = 0
+    pinned_note_ids: list[str] = Field(default_factory=list)
+    open_tab_ids: list[str] = Field(default_factory=list)
+    export_dir: str | None = None
+    sync_dir: str | None = None
+    editor_font_size: int = Field(default=14, ge=10, le=28)
+    reading_width: int = Field(default=820, ge=480, le=1400)
+    high_contrast: bool = False
+    dyslexia_mode: bool = False
+
+
+class SubjectRenameRequest(BaseModel):
+    new_name: str = Field(..., min_length=1, max_length=80)
+
+
+class TrashItem(BaseModel):
+    id: str
+    item_type: Literal["note", "subject"]
+    original_id: str
+    title: str
+    subject: str
+    trash_path: str
+    deleted_at: str
+
+
+class SrsCardState(BaseModel):
+    deck_id: str
+    card_index: int
+    repetitions: int
+    interval_days: int
+    ease_factor: float
+    due_date: str
+    last_reviewed: str
+    total_reviews: int
+    total_correct: int
+
+
+class SrsReviewRequest(BaseModel):
+    deck_id: str
+    card_index: int = Field(..., ge=0)
+    quality: int = Field(..., ge=0, le=5)
+
+
+class StudySessionRequest(BaseModel):
+    subject: str = "Général"
+    duration_secs: int = Field(..., ge=1)
+
+
+class SubjectProgress(BaseModel):
+    subject: str
+    note_count: int
+    focus_minutes: int
+    total_cards: int
+    due_cards: int
+    mastery_pct: int
+    readiness_pct: int
+
+
+class WikilinkItem(BaseModel):
+    id: str
+    title: str
+    subject: str
+    exists: bool
+
+
+class NoteLinksResponse(BaseModel):
+    outgoing: list[WikilinkItem] = Field(default_factory=list)
+    backlinks: list[NoteMeta] = Field(default_factory=list)
+
+
+class AssetUploadRequest(BaseModel):
+    filename: str = "asset.png"
+    data_b64: str = Field(..., min_length=1)
+    prefix: str = "img"
+
+
+class DocumentImportRequest(BaseModel):
+    filename: str
+    data_b64: str = Field(..., min_length=1)
+    subject: str = "Général"
+    title: str = ""
+
+
+class ZipImportRequest(BaseModel):
+    data_b64: str = Field(..., min_length=1)
+
+
+class SchemasPdfRequest(BaseModel):
+    note_ids: list[str] = Field(default_factory=list)
+    title: str = "Cours avec schémas"

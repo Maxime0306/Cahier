@@ -283,7 +283,23 @@ def test_settings_persistence_across_restart(tmp_path: Path):
     client2 = make_client(tmp_path)
     r_after = client2.get("/api/settings")
     assert r_after.status_code == 200
-    assert r_after.json() == updated_payload
+    after_json = r_after.json()
+    for k, v in updated_payload.items():
+        assert after_json[k] == v
+
+    # Vérifier la compatibilité avec les réglages écrits par Cahier Rust (theme='color', champs typo)
+    rust_payload = {
+        **updated_payload,
+        "theme": "color",
+        "dyslexia_mode": True,
+        "high_contrast": True,
+        "editor_font_size": 16,
+        "reading_width": 900,
+    }
+    r_put_rust = client2.put("/api/settings", json=rust_payload)
+    assert r_put_rust.status_code == 200
+    assert r_put_rust.json()["theme"] == "color"
+    assert r_put_rust.json()["dyslexia_mode"] is True
 
 
 def test_export_pdf_docx_html_md_txt(tmp_path: Path):
@@ -324,6 +340,91 @@ def test_export_pdf_docx_html_md_txt(tmp_path: Path):
     r_txt = client.get(f"/api/export/{note['id']}", params={"fmt": "txt"})
     assert r_txt.status_code == 200
     assert "COURS GRAPHES" in r_txt.text
+
+
+def test_parity_features_trash_wikilinks_srs_anki_polycopie_and_backup(tmp_path: Path):
+    import base64
+    client = make_client(tmp_path)
+
+    # 1. Health, templates & static root serving
+    assert client.get("/api/health").json()["status"] == "ok"
+    assert len(client.get("/api/templates").json()) >= 5
+    assert client.get("/styles.css").status_code == 200
+    assert client.get("/storage-adapter.js").status_code == 200
+
+    # 2. Wikilinks & backlinks
+    n1 = client.post(
+        "/api/notes",
+        json={"title": "Vecteurs", "subject": "Maths", "content": "Produit scalaire.", "tags": ["algebre"], "kind": "cours"},
+    ).json()
+    n2 = client.post(
+        "/api/notes",
+        json={"title": "Perceptron", "subject": "IA", "content": "Voir [[Vecteurs]].", "tags": ["ia"], "kind": "cours"},
+    ).json()
+    links_n1 = client.get(f"/api/notes/{n1['id']}/links").json()
+    assert len(links_n1["backlinks"]) == 1
+    assert links_n1["backlinks"][0]["title"] == "Perceptron"
+    links_n2 = client.get(f"/api/notes/{n2['id']}/links").json()
+    assert links_n2["outgoing"][0]["exists"] is True
+
+    # 3. Trash & restore + Subject rename
+    tr = client.post(f"/api/notes/{n2['id']}/trash").json()
+    assert len(client.get("/api/trash").json()) == 1
+    assert client.get(f"/api/notes/{n2['id']}").status_code == 404
+    assert client.post(f"/api/trash/{tr['id']}/restore").status_code == 200
+    assert client.get(f"/api/notes/{n2['id']}").status_code == 200
+
+    ren = client.put("/api/subjects/IA/rename", json={"new_name": "Intelligence"}).json()
+    assert ren["renamed"] is True
+    assert client.get("/api/notes/Intelligence/perceptron").status_code == 200
+
+    # 4. SRS SM-2 + Pomodoro + Stats + Anki CSV/APKG
+    imp = client.post(
+        "/api/revisions/import",
+        json={
+            "raw_text": '```json\n{"type":"flashcards","title":"Deck Maths","items":[{"front":"Q1","back":"R1"}]}\n```',
+            "subject": "Maths",
+            "mode": "auto_revision",
+        },
+    ).json()
+    deck_id = imp["decks"][0]["id"]
+    rev = client.post("/api/srs/review", json={"deck_id": deck_id, "card_index": 0, "quality": 4}).json()
+    assert rev["repetitions"] == 1
+    assert client.get("/api/srs/summary").json()["total_due"] == 0
+    assert client.post("/api/stats/focus", json={"subject": "Maths", "duration_secs": 1500}).status_code == 200
+    stats = client.get("/api/stats/subjects").json()
+    assert any(s["subject"] == "Maths" and s["focus_minutes"] == 25 for s in stats)
+
+    assert "Q1\tR1" in client.get(f"/api/revisions/{deck_id}/export?fmt=csv").text
+    assert client.get(f"/api/revisions/{deck_id}/export?fmt=apkg").content.startswith(b"PK")
+
+    # 5. Polycopié PDF / DOCX + Asset upload + Backup ZIP roundtrip + Import DOCX
+    assert client.get("/api/export-subject/Maths?fmt=pdf").content.startswith(b"%PDF-")
+    docx_poly = client.get("/api/export-subject/Maths?fmt=docx").content
+    assert docx_poly.startswith(b"PK")
+
+    up = client.post(
+        "/api/assets/upload",
+        json={"filename": "memo.webm", "data_b64": base64.b64encode(b"WEBM").decode(), "prefix": "memo"},
+    ).json()
+    assert client.get(up["url"]).status_code == 200
+
+    doc_imp = client.post(
+        "/api/import/document",
+        json={"filename": "poly.docx", "data_b64": base64.b64encode(docx_poly).decode(), "subject": "Maths"},
+    )
+    assert doc_imp.status_code == 201
+
+    zip_bytes = client.get("/api/backup/zip").content
+    assert zip_bytes.startswith(b"PK")
+    tmp2 = tmp_path / "restore_target"
+    client_restore = make_client(tmp2)
+    r_imp = client_restore.post(
+        "/api/backup/import-zip",
+        json={"data_b64": base64.b64encode(zip_bytes).decode()},
+    )
+    assert r_imp.status_code == 200
+    assert r_imp.json()["imported"] >= 2
 
 
 
